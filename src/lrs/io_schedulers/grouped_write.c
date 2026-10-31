@@ -274,6 +274,13 @@ static void gw_reqbatch_push(struct gw_reqbatch *batch,
     batch->rb_size += req->gr_reqc->req->walloc->media[0]->size;
 }
 
+static void gw_reqbatch_requeue(struct gw_reqbatch *batch,
+                                struct gw_request *req)
+{
+    // TODO use a GQueue
+    batch->rb_requests = g_list_prepend(batch->rb_requests, req);
+}
+
 __attribute__((unused))
 static void gw_reqbatch_free(struct gw_reqbatch *batch)
 {
@@ -380,12 +387,6 @@ static int gw_remove_request(struct io_scheduler *io_sched,
     return 0;
 }
 
-static int gw_requeue(struct io_scheduler *io_sched,
-                      struct req_container *reqc)
-{
-    return 0;
-}
-
 static struct gw_iostream *gw_find_iostream_by_reqc(
     GList *iostreams,
     struct req_container *reqc)
@@ -404,6 +405,25 @@ static struct gw_iostream *gw_find_iostream_by_reqc(
     }
 
     return iostream;
+}
+
+static int gw_requeue(struct io_scheduler *io_sched,
+                      struct req_container *reqc)
+{
+    struct gw_scheduler *gwsched = io_sched->private_data;
+    struct gw_iostream *iostream;
+
+    iostream = gw_find_iostream_by_reqc(gwsched->gws_io_streams, reqc);
+    if (!iostream) {
+        pho_error(-EINVAL, "cannot find I/O stream associated with request %p",
+                  reqc);
+        return -EINVAL;
+    }
+
+    gw_reqbatch_requeue(iostream->ios_batch, iostream->ios_scheduled);
+    iostream->ios_scheduled = NULL;
+
+    return 0;
 }
 
 static int gw_get_device_medium_pair(struct io_scheduler *io_sched,
