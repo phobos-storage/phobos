@@ -147,7 +147,6 @@ static struct gw_request *gw_request_new(struct req_container *reqc)
     return req;
 }
 
-__attribute__((unused))
 static void gw_request_free(struct gw_request *req)
 {
     free(req);
@@ -485,9 +484,41 @@ static int gw_retry(struct io_scheduler *io_sched,
     return 0;
 }
 
+static void gw_sched_manage_removed(struct gw_scheduler *gwsched,
+                                    size_t epoch)
+{
+    GList *delayed_rm = gwsched->gws_delayed_remove;
+
+    glist_foreach_safe(iter, delayed_rm) {
+        struct gw_request *req = iter->data;
+        struct gw_iostream *iostream;
+
+        /* This does not support wrap around but assuming we have a CPU
+         * frequency of 5GHz, it would take >100 years before epoch reaches
+         * SIZE_MAX assuming one loop per CPU cycle.
+         */
+        if (req->gr_rm_epoch >= epoch)
+            continue;
+
+        delayed_rm = g_list_delete_link(delayed_rm, iter);
+        iostream = gw_find_iostream_by_reqc(gwsched->gws_io_streams,
+                                            req->gr_reqc);
+        iostream->ios_batch->rb_size -=
+            req->gr_reqc->req->walloc->media[0]->size;
+        iostream->ios_scheduled = NULL;
+        gw_request_free(req);
+    }
+
+    gwsched->gws_delayed_remove = delayed_rm;
+}
+
 static int gw_peek_request(struct io_scheduler *io_sched,
                            struct req_container **reqc)
 {
+    struct gw_scheduler *gwsched = io_sched->private_data;
+
+    gw_sched_manage_removed(gwsched, io_sched->io_sched_hdl->epoch);
+
     return 0;
 }
 
