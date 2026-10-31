@@ -50,6 +50,8 @@ struct gw_reqset;
 struct gw_request {
     struct req_container *gr_reqc;
     struct gw_iostream   *gr_iostream;
+    /** epoch of scheduler when the request was removed */
+    size_t                gr_rm_epoch;
 };
 
 struct gw_reqbatch {
@@ -130,6 +132,9 @@ struct gw_scheduler {
 
     /** see struct gw_config */
     struct gw_config gws_config;
+
+    /** Requests removed after a successful scheduling */
+    GList           *gws_delayed_remove;
 };
 
 static struct gw_request *gw_request_new(struct req_container *reqc)
@@ -381,12 +386,6 @@ static int gw_push_request(struct io_scheduler *io_sched,
     return 0;
 }
 
-static int gw_remove_request(struct io_scheduler *io_sched,
-                             struct req_container *reqc)
-{
-    return 0;
-}
-
 static struct gw_iostream *gw_find_iostream_by_reqc(
     GList *iostreams,
     struct req_container *reqc)
@@ -405,6 +404,27 @@ static struct gw_iostream *gw_find_iostream_by_reqc(
     }
 
     return iostream;
+}
+
+static int gw_remove_request(struct io_scheduler *io_sched,
+                             struct req_container *reqc)
+{
+    struct gw_scheduler *gwsched = io_sched->private_data;
+    struct gw_iostream *iostream;
+
+    iostream = gw_find_iostream_by_reqc(gwsched->gws_io_streams, reqc);
+    if (!iostream) {
+        pho_error(-EINVAL, "cannot find I/O stream associated with request %p",
+                  reqc);
+        return -EINVAL;
+    }
+
+    iostream->ios_scheduled->gr_rm_epoch = io_sched->io_sched_hdl->epoch;
+    gwsched->gws_delayed_remove = g_list_prepend(gwsched->gws_delayed_remove,
+                                                 iostream->ios_scheduled);
+    iostream->ios_scheduled = NULL;
+
+    return 0;
 }
 
 static int gw_requeue(struct io_scheduler *io_sched,

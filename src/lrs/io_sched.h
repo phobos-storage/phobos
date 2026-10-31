@@ -262,6 +262,11 @@ struct io_sched_handle {
     GPtrArray          *global_device_list; /* reference to
                                              * lrs_sched::devices::ldh_devices
                                              */
+
+    /** Integer starting at 0 increased on each iteration of the scheduler's
+     * loop to distinguish between scheduling loops.
+     */
+    size_t epoch;
 };
 
 /* I/O Scheduler interface */
