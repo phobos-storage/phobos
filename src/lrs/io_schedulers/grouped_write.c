@@ -24,6 +24,7 @@
  */
 #include "lrs_sched.h"
 #include "lrs_utils.h"
+#include "io_sched.h"
 #include "pho_cfg.h"
 #include "pho_common.h"
 #include "pho_types.h"
@@ -129,13 +130,190 @@ struct gw_scheduler {
     struct gw_config gws_config;
 };
 
+static struct gw_request *gw_request_new(struct req_container *reqc)
+{
+    struct gw_request *req = xmalloc(sizeof(*req));
+
+    req->gr_reqc = reqc;
+    req->gr_iostream = NULL;
+
+    return req;
+}
+
+__attribute__((unused))
+static void gw_request_free(struct gw_request *req)
+{
+    free(req);
+}
+
+static gint glib_strcmp(gconstpointer a, gconstpointer b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static GList *sorted_tags(char **tags, size_t n_tags)
+{
+    GList *res = NULL;
+    size_t i;
+
+    for (i = 0; i < n_tags; i++)
+        res = g_list_append(res, tags[i]);
+
+    return g_list_sort(res, glib_strcmp);
+}
+
+static char *tag2csv(pho_req_write_t *walloc)
+{
+    GList *tags = NULL;
+    char *tag_list;
+    size_t len = 0;
+    char *iter;
+
+    assert(walloc->n_media > 0);
+
+    /* sort tags so that tags "foo,bar" and "bar,foo" are the same */
+    tags = sorted_tags(walloc->media[0]->tags,
+                       walloc->media[0]->n_tags);
+
+    glist_foreach(tag, tags)
+        len += strlen(tag->data) + 1; // + 1 for the ','
+
+    if (g_list_length(tags) > 0)
+        len--; // remove last +1 for ','
+
+    tag_list = xmalloc(len + 1);
+    iter = tag_list;
+
+    glist_foreach(tag, tags) {
+        size_t len = strlen(tag->data);
+
+        memcpy(iter, tag->data, len);
+        iter += len;
+        *iter++ = ',';
+    }
+    if (g_list_length(tags) > 0)
+        iter--; // move iter back to overwrite last ','
+    *iter = '\0';
+
+    pho_debug("build tag_list '%s' for '%p'", tag_list, walloc);
+
+    g_list_free(tags);
+    return tag_list;
+}
+
+static struct gw_reqset *gw_reqset_new(struct gw_scheduler *gwsched,
+                                       struct gw_request *req)
+{
+    struct gw_reqset *reqset = xmalloc(sizeof(*reqset));
+    bool inserted;
+
+    reqset->gr_batches = g_hash_table_new(pho_glib_nullable_str_hash,
+                                          pho_glib_nullable_str_equal);
+    reqset->gr_layout_type = 0;
+    reqset->gr_n_media = req->gr_reqc->req->walloc->n_media;
+    reqset->gr_tagset = tag2csv(req->gr_reqc->req->walloc);
+
+    inserted = g_hash_table_insert(gwsched->gws_reqsets, reqset, reqset);
+    assert(inserted);
+
+    return reqset;
+}
+
+__attribute__((unused))
+static void gw_reqset_free(struct gw_reqset *reqset)
+{
+    g_hash_table_destroy(reqset->gr_batches);
+    free(reqset->gr_tagset);
+    free(reqset);
+}
+
+static struct gw_reqset *gw_reqset_find(struct gw_scheduler *gwsched,
+                                        struct gw_request *req)
+{
+    struct gw_reqset tmp = {
+        .gr_tagset      = tag2csv(req->gr_reqc->req->walloc),
+        .gr_layout_type = 0,
+        .gr_n_media     = req->gr_reqc->req->walloc->n_media,
+    };
+    struct gw_reqset *reqset;
+
+    reqset = g_hash_table_lookup(gwsched->gws_reqsets, &tmp);
+    free(tmp.gr_tagset);
+
+    return reqset;
+}
+
+static struct gw_reqbatch *gw_reqbatch_new(struct gw_reqset *reqset,
+                                           struct gw_request *req)
+{
+    struct gw_reqbatch *batch = xmalloc(sizeof(*batch));
+    bool inserted;
+
+    batch->rb_grouping = xstrdup(req->gr_reqc->req->walloc->grouping);
+    batch->rb_reqset = reqset;
+    batch->rb_requests = NULL;
+    batch->rb_size = 0;
+
+    inserted = g_hash_table_insert(reqset->gr_batches, batch->rb_grouping,
+                                   batch);
+    assert(inserted);
+    return batch;
+}
+
+static void gw_reqbatch_push(struct gw_reqbatch *batch,
+                             struct gw_request *req)
+{
+    // Insert at the begining to avoid traversing the list to insert elements
+    batch->rb_requests = g_list_prepend(batch->rb_requests, req);
+
+    // Assume the size is the same for all media.
+    // We don't care about the total size of the request. We only care about how
+    // much is written per media.
+    batch->rb_size += req->gr_reqc->req->walloc->media[0]->size;
+}
+
+__attribute__((unused))
+static void gw_reqbatch_free(struct gw_reqbatch *batch)
+{
+    g_list_free(batch->rb_requests);
+    free(batch->rb_grouping);
+    free(batch);
+}
+
+static struct gw_reqbatch *gw_reqbatch_find(struct gw_reqset *reqset,
+                                            struct gw_request *req)
+{
+    return g_hash_table_lookup(reqset->gr_batches,
+                               req->gr_reqc->req->walloc->grouping);
+}
+
+static guint glib_reqset_hash(gconstpointer v)
+{
+    const struct gw_reqset *reqset = v;
+
+    return g_str_hash(reqset->gr_tagset) ^
+        g_int64_hash(&reqset->gr_n_media) ^
+        g_int64_hash(&reqset->gr_layout_type);
+}
+
+static gboolean glib_reqset_equal(gconstpointer _lhs, gconstpointer _rhs)
+{
+    const struct gw_reqset *lhs = _lhs;
+    const struct gw_reqset *rhs = _rhs;
+
+    return (lhs->gr_layout_type == rhs->gr_layout_type) &&
+        (lhs->gr_n_media == rhs->gr_n_media) &&
+        !strcmp(lhs->gr_tagset, rhs->gr_tagset);
+}
+
 static int gw_init(struct io_scheduler *io_sched)
 {
     struct gw_scheduler *gwsched;
 
     gwsched = xcalloc(1, sizeof(*gwsched));
 
-    gwsched->gws_reqsets = g_hash_table_new(g_str_hash, g_str_equal);
+    gwsched->gws_reqsets = g_hash_table_new(glib_reqset_hash,
+                                            glib_reqset_equal);
     gwsched->gws_config.max_io_per_grouping = 1;
     gwsched->gws_config.max_size_before_swap = 10ull * 1024 * 1024 * 1024;
     gwsched->gws_config.min_size_before_split = 10ull * 1024 * 1024 * 1024;
@@ -154,6 +332,26 @@ static void gw_fini(struct io_scheduler *io_sched)
 static int gw_push_request(struct io_scheduler *io_sched,
                            struct req_container *reqc)
 {
+    struct gw_scheduler *gwsched = io_sched->private_data;
+    struct gw_reqbatch *batch;
+    struct gw_reqset *reqset;
+    struct gw_request *req;
+
+    assert(pho_request_is_write(reqc->req));
+
+    req = gw_request_new(reqc);
+    reqset = gw_reqset_find(gwsched, req);
+    if (!reqset)
+        reqset = gw_reqset_new(gwsched, req);
+
+    assert(reqset);
+    batch = gw_reqbatch_find(reqset, req);
+    if (!batch)
+        batch = gw_reqbatch_new(reqset, req);
+
+    assert(batch);
+    gw_reqbatch_push(batch, req);
+
     return 0;
 }
 
