@@ -73,6 +73,8 @@ struct gw_iostream {
     struct gw_reqbatch *ios_batch;
     /** List of devices used for this I/O stream */
     struct lrs_dev    **ios_devices;
+    /** Next scheduled request */
+    struct gw_request  *ios_scheduled;
 };
 
 /* \p n_media, \p layout_type and \p tagset are used for the key in the hash
@@ -287,6 +289,23 @@ static struct gw_reqbatch *gw_reqbatch_find(struct gw_reqset *reqset,
                                req->gr_reqc->req->walloc->grouping);
 }
 
+__attribute__((unused))
+static struct gw_request *gw_iostream_schedule_next(
+    struct gw_iostream *iostream)
+{
+    GList *requests = iostream->ios_batch->rb_requests;
+    GList *next = g_list_first(requests);
+
+    if (!next)
+        return NULL;
+
+    iostream->ios_batch->rb_requests = g_list_remove_link(requests, next);
+    iostream->ios_scheduled = next->data;
+    g_list_free(next);
+
+    return iostream->ios_scheduled;
+}
+
 static guint glib_reqset_hash(gconstpointer v)
 {
     const struct gw_reqset *reqset = v;
@@ -367,11 +386,55 @@ static int gw_requeue(struct io_scheduler *io_sched,
     return 0;
 }
 
+static struct gw_iostream *gw_find_iostream_by_reqc(
+    GList *iostreams,
+    struct req_container *reqc)
+{
+    struct gw_iostream *iostream;
+
+    glist_foreach(iter, iostreams) {
+        iostream = iter->data;
+        if (!iostream->ios_scheduled)
+            continue;
+
+        if (iostream->ios_scheduled->gr_reqc == reqc)
+            break;
+
+        iostream = NULL;
+    }
+
+    return iostream;
+}
+
 static int gw_get_device_medium_pair(struct io_scheduler *io_sched,
                                      struct req_container *reqc,
                                      struct lrs_dev **dev,
                                      size_t *index)
 {
+    struct gw_scheduler *gwsched = io_sched->private_data;
+    struct gw_iostream *iostream;
+
+    iostream = gw_find_iostream_by_reqc(gwsched->gws_io_streams, reqc);
+    if (!iostream) {
+        pho_error(-EINVAL, "cannot find I/O stream associated with request %p",
+                  reqc);
+        return -EINVAL;
+    }
+
+    if (reqc->params.rwalloc.respc->devices[*index]) {
+        pho_debug("grouped_write scheduler does not support retries, "
+                  "reschedule this request instead.");
+        return -EAGAIN;
+    }
+    if (!iostream->ios_devices[*index]) {
+        pho_debug("missing device in I/O stream %p at index %lu. "
+                  "Rescheduling request.",
+                  iostream, *index);
+        return -EAGAIN;
+    }
+
+    *dev = iostream->ios_devices[*index];
+
     return 0;
 }
 
