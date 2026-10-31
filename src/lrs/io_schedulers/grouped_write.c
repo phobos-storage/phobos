@@ -474,17 +474,47 @@ static int gw_peek_request(struct io_scheduler *io_sched,
 static void gw_add_device(struct io_scheduler *io_sched,
                           struct lrs_dev *new_device)
 {
+    int i;
+
+    for (i = 0; i < io_sched->devices->len; i++) {
+        struct lrs_dev *dev;
+
+        dev = g_ptr_array_index(io_sched->devices, i);
+        if (new_device == dev)
+            return;
+    }
+
+    g_ptr_array_add(io_sched->devices, new_device);
 }
 
 static struct lrs_dev **gw_get_device(struct io_scheduler *io_sched,
                                       size_t i)
 {
-    return 0;
+    return (struct lrs_dev **)&io_sched->devices->pdata[i];
 }
 
 static int gw_remove_device(struct io_scheduler *io_sched,
                             struct lrs_dev *device)
 {
+    struct gw_scheduler *gwsched = io_sched->private_data;
+
+    // Remove device from iostream. .peek_request() will fix missing devices
+    // or abort request on the next scheduling iteration.
+    glist_foreach(iter, gwsched->gws_io_streams) {
+        struct gw_iostream *iostream = iter->data;
+        struct gw_reqset *reqset = iostream->ios_batch->rb_reqset;
+        size_t i;
+
+        for (i = 0; i < reqset->gr_n_media; i++) {
+            struct lrs_dev *dev = iostream->ios_devices[i];
+
+            if (dev == device)
+                iostream->ios_devices[i] = NULL;
+        }
+    }
+
+    g_ptr_array_remove(io_sched->devices, device);
+
     return 0;
 }
 
