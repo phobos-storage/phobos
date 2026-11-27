@@ -2213,6 +2213,8 @@ static void handle_rwalloc_sub_request_result(struct lrs_dev *dev,
         pho_debug("Requeuing %p (%s) on error (health %lu)", sub_request->reqc,
                   pho_srl_request_kind_str(sub_request->reqc->req),
                   rwalloc_medium->alloc_medium->health);
+        // XXX doesn't this create an infinit loop if the scheduler always ask
+        // for a retry?
         tsqueue_push(dev->sched_retry_queue, sub_request);
         goto out_free;
     } else {

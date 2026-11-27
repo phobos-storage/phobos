@@ -45,18 +45,32 @@
 #define glist_foreach(var, list) \
     for (GList *var = (list); var; var = var->next)
 
-#define GLIST_CAT_(a, b)  a##b
-#define GLIST_CAT(a, b)   GLIST_CAT_(a, b)
+#define GCAT_(a, b)  a##b
+#define GCAT(a, b)   GCAT_(a, b)
 
 /** Variant of glist_foreach where it is safe to call g_list_remove_link
  * or g_list_delete_link on the current element.
  */
-#define glist_foreach_safe(iter, list)                                      \
-    for (GList *iter = (list),                                              \
-               *GLIST_CAT(iter_next_, __LINE__) = iter ? iter->next : NULL; \
-         iter != NULL;                                                      \
-         iter = GLIST_CAT(iter_next_, __LINE__),                            \
-         GLIST_CAT(iter_next_, __LINE__) = iter ? iter->next : NULL)
+#define glist_foreach_safe(iter, list)                                   \
+    for (GList *iter = (list),                                           \
+               *GCAT(iter_next_, __LINE__) = iter ? iter->next : NULL;   \
+         iter != NULL;                                                   \
+         iter = GCAT(iter_next_, __LINE__),                              \
+         GCAT(iter_next_, __LINE__) = iter ? iter->next : NULL)
+
+#define ghashtable_foreach(key, value, table)                            \
+    for (GHashTableIter GCAT(it_, __LINE__),                             \
+                       *GCAT(once_, __LINE__) =                          \
+                           (g_hash_table_iter_init(&GCAT(it_, __LINE__), \
+                                                   (table)),             \
+                            &GCAT(it_, __LINE__));                       \
+         GCAT(once_, __LINE__) != NULL;                                  \
+         GCAT(once_, __LINE__) = NULL)                                   \
+                                                                         \
+         for (gpointer key, value;                                       \
+              g_hash_table_iter_next(&GCAT(it_, __LINE__),               \
+                                     &key, &value); )
+
 
 extern struct pho_config_item cfg_io_sched[];
 

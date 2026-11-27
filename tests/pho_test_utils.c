@@ -145,8 +145,7 @@ void cleanup_device(struct lrs_dev *dev)
     pthread_mutex_destroy(&dev->ld_mutex);
 }
 
-void medium_set_tags(struct media_info *medium,
-                            char **tags, size_t n_tags)
+void medium_set_tags(struct media_info *medium, char **tags, size_t n_tags)
 {
     medium->tags.count = n_tags;
     medium->tags.strings = tags;

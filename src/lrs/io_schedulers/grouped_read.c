@@ -922,7 +922,6 @@ static int grouped_push_request(struct io_scheduler *io_sched,
     int i;
 
     pair = xmalloc(sizeof(*pair));
-
     for (i = 0; i < reqc->req->ralloc->n_med_ids; i++) {
         struct queue_element *elem;
 
