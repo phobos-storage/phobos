@@ -17,6 +17,11 @@
    of the database schema version when connecting to the database, for all
    Phobos components (store client, admin CLI, phobosd and phobos_tlc). It
    defaults to true, keeping the verification enabled.
+ * Repack: when one extent cannot be read, the repack now copies and
+   migrates the extents that are still readable and reports the
+   unreadable ones, which stay on the source tape: a retry only copies
+   what is left. An error on the target tape still interrupts the repack
+   and nothing is migrated then.
 
 ## 3.5.0
  * WARNING: the db schema moves from 3.3 to 3.5 and a migration is needed
