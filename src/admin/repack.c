@@ -576,8 +576,8 @@ static int _repack_copy_extents(struct admin_handle *adm,
     int i;
 
     for (i = 0; i < ext_cnt; ++i, ++(*ext_cnt_done)) {
-        struct extent ext_new = {0};
         struct pho_attrs layout_attr_names;
+        struct extent ext_new = {0};
 
         rc = _build_new_extent(allocated, &ext_res[i], &ext_new, iod_source,
                                iod_target);
@@ -597,6 +597,7 @@ static int _repack_copy_extents(struct admin_handle *adm,
         if (rc) {
             pho_error(rc, "Failed to get the layout-specific attributes of "
                       "extent '%s'", ext_res[i].uuid);
+            pho_attrs_free(&ext_new.info);
             return rc;
         }
 
@@ -606,6 +607,7 @@ static int _repack_copy_extents(struct admin_handle *adm,
         if (rc) {
             pho_error(rc, "Failed to copy extent '%s'", ext_res[i].uuid);
             free(ext_new.address.buff);
+            pho_attrs_free(&ext_new.info);
             return rc;
         }
 
@@ -614,6 +616,7 @@ static int _repack_copy_extents(struct admin_handle *adm,
             pho_error(rc, "Failed to add extent '%s' information in DSS",
                       ext_res[i].uuid);
             free(ext_new.address.buff);
+            pho_attrs_free(&ext_new.info);
             return rc;
         }
 
@@ -669,28 +672,28 @@ int phobos_admin_repack(struct admin_handle *adm, const struct pho_id *source,
     struct pho_ext_loc loc_source = {0};
     struct pho_ext_loc loc_target = {0};
     struct io_adapter_module *ioa = {0};
+    struct string_array src_tags = {0};
     struct pho_id target_medium = {0};
     struct pho_id *avoid_media = NULL;
     struct string_array *ptr_tags;
+    bool source_allocated = false;
     struct extent *ext_res = NULL;
-    struct string_array src_tags = {0};
+    bool target_allocated = false;
     GArray *new_ext_uuids = NULL;
+    ssize_t source_phys_spc_used;
+    bool source_unlocked = false;
     ssize_t target_spc_free = 0;
+    bool source_locked = false;
+    ssize_t target_spc_needed;
+    bool release_done = false;
+    int ext_cnt_migrated = 0;
     struct pho_id allocated;
     int ext_cnt_done = 0;
-    int ext_cnt_migrated = 0;
     ssize_t total_size;
-    ssize_t target_spc_needed;
-    ssize_t source_phys_spc_used;
     int avoid_cnt = 0;
     int ext_cnt = 0;
-    bool source_allocated = false;
-    bool source_locked = false;
-    bool source_unlocked = false;
-    bool target_allocated = false;
-    bool release_done = false;
-    int rc;
     int rc2;
+    int rc;
 
     if (source->family != PHO_RSC_TAPE)
         LOG_RETURN(-ENOTSUP, "Repack operation is only available for tapes");
