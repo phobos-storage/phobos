@@ -267,7 +267,7 @@ int copy_extent(struct io_adapter_module *ioa_source,
 
         nb_read_bytes = ioa_read(ioa_source, iod_source, buffer, iter_size);
         if (nb_read_bytes < 0) {
-            iod_source->iod_rc = rc;
+            iod_source->iod_rc = nb_read_bytes;
             LOG_GOTO(close, nb_read_bytes, "Unable to read %zu bytes",
                      iter_size);
         }
@@ -286,14 +286,14 @@ close:
     if (rc)
         rc2 = ioa_del(ioa_target, iod_target);
     if (!rc && rc2) {
-        iod_target->iod_rc = rc;
+        iod_target->iod_rc = rc2;
         rc = rc2;
     }
 
 close_source:
     rc2 = ioa_close(ioa_source, iod_source);
     if (!rc && rc2) {
-        iod_source->iod_rc = rc;
+        iod_source->iod_rc = rc2;
         rc = rc2;
     }
 
