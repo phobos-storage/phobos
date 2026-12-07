@@ -7,6 +7,12 @@
  * lrs: a write allocation that only its requester could unblock now
    answers -ENODEV instead of being retried forever: a repack on a single
    drive fails instead of hanging.
+ * Repack: the repacked tape is now reserved through the LRS and
+   administratively locked for the whole repack, so that no other client
+   can access it while its data is moved.
+ * Repack: the extents already migrated to the target tape are no longer
+   marked as orphan when a repack fails: only the extents not yet migrated
+   are.
 
 ## 3.5.0
  * WARNING: the db schema moves from 3.3 to 3.5 and a migration is needed
