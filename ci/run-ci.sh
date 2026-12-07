@@ -38,19 +38,67 @@ EOF
 cur_dir=$(dirname $(readlink -m $0))
 cd "$cur_dir"/..
 
+make_cmd="make"
+test_dir="$PWD"
+test_run="sudo -E make check"
+
+while :
+do
+    case "$1" in
+        --no-tests)
+            make_cmd="make -j4"
+            test_run="true"
+            ;;
+        --check-valgrind)
+            test_run="sudo -E make check-valgrind"
+            ;;
+        --api)
+            test_dir="tests/externs/api"
+            ;;
+        --cli)
+            test_dir="tests/externs/cli"
+            ;;
+        --interns)
+            test_dir="tests/interns"
+            ;;
+        --prod)
+            test_dir="tests/prod"
+            ;;
+        --python)
+            test_dir="src/cli/tests"
+            test_run="sudo ./run_tests.sh"
+            if [ "$configure_options" == "--enable-rados" ]; then
+                test_run="sudo ./run_tests.sh rados"
+            fi
+            ;;
+        --rpm)
+            make_cmd="make && make rpm"
+            test_run="check_c_api"
+            ;;
+        --enable-rados)
+            configure_options="--enable-rados"
+            if [ "$test_dir" == "src/cli/tests" ]; then
+                test_run="sudo ./run_tests.sh rados"
+            fi
+            ;;
+        *)
+            if [ ! -z "$1" ]; then
+                echo "invalid command '$1' given, exiting"
+                exit 1
+            fi
+            break
+            ;;
+    esac
+
+    shift
+done
+
 # export PKG_CONFIG_PATH=/usr/pgsql-9.4/lib/pkgconfig;
 ./autogen.sh
+./configure $configure_options
 
-if [ "$1" != "check-valgrind" -a "$1" != "no-tests" ]; then
-    ./configure $1
-    make rpm
-    check_c_api
-    make clean || cat src/tests/test-suite.log
-else
-    ./configure $2
-fi
+eval $make_cmd
 
-make
 # FIXME: when cloning the repo, some scripts do not have o+rx
 # permissions, it is however necessary to execute them as postgres,
 # as well as when running valgrind tests
@@ -64,10 +112,6 @@ test_db="$(grep "dbname" "$phobos_conf" | awk -F 'dbname=' '{print $2}' | \
 sudo -u postgres ./scripts/phobos_db_local drop_db -d "$test_db" || true
 sudo -u postgres ./scripts/phobos_db_local setup_db -d "$test_db" -p phobos
 export VERBOSE=1
-if [ "$1" = "no-tests" ]; then
-    make -j4
-elif [ "$1" = "check-valgrind" ]; then
-    sudo -E make check-valgrind
-else
-    sudo -E make check
-fi
+
+cd $test_dir
+eval $test_run
