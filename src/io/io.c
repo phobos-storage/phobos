@@ -268,7 +268,7 @@ int copy_extent(struct io_adapter_module *ioa_source,
         nb_read_bytes = ioa_read(ioa_source, iod_source, buffer, iter_size);
         if (nb_read_bytes < 0) {
             iod_source->iod_rc = nb_read_bytes;
-            LOG_GOTO(close, nb_read_bytes, "Unable to read %zu bytes",
+            LOG_GOTO(close, rc = nb_read_bytes, "Unable to read %zu bytes",
                      iter_size);
         }
 
