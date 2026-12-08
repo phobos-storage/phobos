@@ -10,6 +10,7 @@ phobos_tape_library_test_SOURCES=phobos_tape_library_test.c
 phobos_tape_library_test_CFLAGS=$(AM_CFLAGS) -I../src/lrs/
 phobos_tape_library_test_LDADD=../src/lrs/libpho_lrs.la \
         ../src/core/libpho_core.la \
+        ../src/layout/libpho_layout.la \
         ../src/ldm/libpho_ldm.la \
         ../src/module-loader/libpho_module_loader.la \
         ../src/io/libpho_io.la \

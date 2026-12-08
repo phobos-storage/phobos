@@ -437,4 +437,43 @@ void media_update_status_and_stats(struct media_info *media_info, int media_rc,
                                    size_t size_written, long long nb_new_obj,
                                    uint64_t *fields);
 
+/**
+ * Retrieve the list of extents on a given medium. If \p no_orphan is true,
+ * only retrieve non-orphan extents.
+ *
+ * @param[in]  dss          DSS handle
+ * @param[in]  source       The id of the medium to use
+ * @param[out] extents      The list of extents on that medium
+ * @param[out] count        The size of the \p extents array
+ * @param[in]  no_orphan    Whether we should only retrieve non-orphan
+ *                          extents or not
+ * @param[in]  sort         Sort to apply to the retrieved extents, or NULL
+ *                          for no sorting
+ *
+ * @return 0 on success, negated errno on failure
+ */
+int get_extents_from_medium(struct dss_handle *dss,
+                            const struct pho_id *source,
+                            struct extent **extents, int *count,
+                            bool no_orphan, struct dss_sort *sort);
+
+/**
+ * Retrieve the layout row referencing a given extent.
+ *
+ * There is no layout row for an orphan extent: the returned count is 0
+ * then. This works as long as extents are not deduplicated: the extent of
+ * a copy is referenced by a single layout row.
+ *
+ * @param[in]  dss           DSS handle
+ * @param[in]  extent        The extent to retrieve the layout of
+ * @param[out] layout        The retrieved layout, to be freed w/ dss_res_free()
+ * @param[out] layout_count  Number of layouts retrieved, 0 or 1
+ *
+ * @return 0 on success, negated errno on failure
+ */
+int get_layout_from_extent(struct dss_handle *dss,
+                           struct extent *extent,
+                           struct layout_info **layout,
+                           int *layout_count);
+
 #endif

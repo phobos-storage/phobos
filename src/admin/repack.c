@@ -43,8 +43,6 @@
 #include "pho_types.h"
 #include "pho_type_utils.h"
 
-#include "utils.h"
-
 static ssize_t _sum_extent_size(struct extent *extents, int count)
 {
     ssize_t total_size = 0;
@@ -747,7 +745,7 @@ int phobos_admin_repack(struct admin_handle *adm, const struct pho_id *source,
         goto free_all;
 
     /* Determine total size of live objects */
-    rc = get_extents_from_medium(adm, source, &ext_res, &ext_cnt, true,
+    rc = get_extents_from_medium(&adm->dss, source, &ext_res, &ext_cnt, true,
                                  &sort);
     if (rc)
         goto free_all;

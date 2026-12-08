@@ -4,7 +4,7 @@ AM_LDFLAGS=-Wl,-rpath=$(libdir) -Wl,-rpath=$(pkglibdir)
 lib_LTLIBRARIES=libphobos_admin.la
 
 libphobos_admin_la_SOURCES=admin.c repack.c import.c import.h lost.c lost.h \
-                           utils.c utils.h rebuild.c rebuild.h
+                           rebuild.c rebuild.h
 libphobos_admin_la_LIBADD=../core/libpho_core.la \
                           ../io/libpho_io.la ../ldm/libpho_ldm.la \
                           ../layout-modules/libpho_layout_raid1.la \

@@ -9,6 +9,7 @@ AM_LDFLAGS=@CMOCKA_LIBS@
 ADMIN_LIB=$(TO_SRC)/admin/libphobos_admin.la
 CORE_LIB=$(TO_SRC)/core/libpho_core.la
 LRS_LIB=$(TO_SRC)/lrs/libpho_lrs.la
+LAYOUT_LIB=$(TO_SRC)/layout/libpho_layout.la
 STORE_LIB=$(TO_SRC)/store/libphobos_store.la
 SCSI_LIB=$(TO_SRC)/tlc/scsi/libpho_scsi.la
 TLC_LIB=$(TO_SRC)/tlc/libpho_tlc.la
@@ -117,7 +118,7 @@ TESTS_ENVIRONMENT = HAVE_XXH128="@HAVE_XXH128@"
 TESTS=$(check_SCRIPTS)
 
 test_fair_share_SOURCES=test_fair_share.c
-test_fair_share_LDADD=$(CORE_LIB) $(LRS_LIB)
+test_fair_share_LDADD=$(CORE_LIB) $(LRS_LIB) $(LAYOUT_LIB)
 test_fair_share_CFLAGS=-I$(TO_TEST)
 
 medium_locker_SOURCES=medium_locker.c ../../test_setup.c

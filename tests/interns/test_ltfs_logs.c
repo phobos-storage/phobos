@@ -199,7 +199,7 @@ prepare_mount(struct dss_and_tlc_lib *handle, struct lrs_dev *device)
     setenv("PHOBOS_LTFS_cmd_umount",
            "../../scripts/pho_ldm_helper umount_ltfs \"%s\" \"%s\"", 0);
 
-    rc = dev_format(device, fsa, true);
+    rc = dev_format(device, fsa, true, false);
     assert_return_code(-rc, rc);
 
     /* the format leaves the medium mounted: unmount it, so that the
@@ -450,7 +450,7 @@ static void ltfs_format_command_call_failure(void **state)
 
     context->mocks.mock_ltfs.mock_command_call = fail_command_call;
 
-    rc = dev_format(&device, fsa, false);
+    rc = dev_format(&device, fsa, false, false);
     assert_int_equal(rc, -2);
 
     cmd = ltfs_format_cmd(device.ld_dev_path, medium->rsc.id.name);

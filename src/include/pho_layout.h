@@ -474,4 +474,30 @@ GPtrArray *layout_get_extents_to_rebuild_from(struct layout_info *lyt,
  */
 void layout_destroy(struct pho_data_processor *proc);
 
+/**
+ * Update the status of a copy in the DSS to either "incomplete",
+ * "readable" or "complete", according to the extents its layout still
+ * references. The status computation is delegated to the layout module
+ * of the copy through layout_get_availability().
+ *
+ * @param[in]  dss          DSS handle
+ * @param[in]  copy         Copy to update
+ *
+ * @return 0 on success, negated errno on failure
+ */
+int update_copy_availability(struct dss_handle *dss, struct copy_info *copy);
+
+/**
+ * Delete the extents of a medium from the DSS, along with the layout row of
+ * each of them, and update the status of the copies that were holding them
+ * from their remaining extents.
+ *
+ * @param[in]  dss          DSS handle
+ * @param[in]  medium_id    The id of the medium to delete the extents of
+ *
+ * @return 0 on success, negated errno on failure
+ */
+int delete_medium_extents(struct dss_handle *dss,
+                          const struct pho_id *medium_id);
+
 #endif

@@ -181,7 +181,8 @@ test_lrs_device_CFLAGS=$(AM_CFLAGS) -I$(TO_SRC)/lrs $(TESTS_LIB_INCLUDES)
 
 test_lrs_scheduling_SOURCES=test_lrs_scheduling.c
 test_lrs_scheduling_LDADD=$(LRS_LIB) $(LDM_LIB) $(MOD_LOAD_LIB) $(CORE_LIB) \
-                          $(CFG_LIB) $(IO_LIB) $(TESTS_LIB) $(TESTS_LIB_DEPS)
+                          $(CFG_LIB) $(IO_LIB) $(LAYOUT_LIB) $(TESTS_LIB) \
+                          $(TESTS_LIB_DEPS)
 test_lrs_scheduling_CFLAGS=$(AM_CFLAGS) -I$(TO_SRC)/lrs -I..
 
 test_ltfs_logs_SOURCES=test_ltfs_logs.c

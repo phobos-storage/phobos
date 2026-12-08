@@ -50,7 +50,6 @@
 
 #include "import.h"
 #include "lost.h"
-#include "utils.h"
 #include "rebuild.h"
 
 enum pho_cfg_params_admin {
@@ -1785,8 +1784,8 @@ int phobos_admin_media_delete(struct admin_handle *adm, struct pho_id *med_ids,
             continue;
         }
 
-        rc = get_extents_from_medium(adm, med_ids + i, &ext_res, &ext_cnt,
-                                     false, NULL);
+        rc = get_extents_from_medium(&adm->dss, med_ids + i, &ext_res,
+                                     &ext_cnt, false, NULL);
         if (rc)
             goto out_free;
 
@@ -1935,7 +1934,7 @@ int phobos_admin_media_import(struct admin_handle *adm,
     }
 
     for (int i = 0; i < cpy_cnt; i++) {
-        rc2 = update_copy_availability(adm, &copy[i]);
+        rc2 = update_copy_availability(&adm->dss, &copy[i]);
         if (rc2) {
             pho_error(rc2,
                       "Failed to update copy availability '%s', skipping it",
@@ -2001,8 +2000,8 @@ int phobos_admin_media_library_rename(struct admin_handle *adm,
             continue;
         }
 
-        rc2 = get_extents_from_medium(adm, med_ids + i, &ext_res, &ext_cnt,
-                                      false, NULL);
+        rc2 = get_extents_from_medium(&adm->dss, med_ids + i, &ext_res,
+                                      &ext_cnt, false, NULL);
         if (rc2) {
             dss_unlock(&adm->dss, DSS_MEDIA, med_res, 1, false);
             dss_res_free(med_res, 1);

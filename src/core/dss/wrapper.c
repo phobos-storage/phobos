@@ -1511,3 +1511,71 @@ void media_update_status_and_stats(struct media_info *media_info, int media_rc,
         }
     }
 }
+
+int get_extents_from_medium(struct dss_handle *dss,
+                            const struct pho_id *source,
+                            struct extent **extents, int *count,
+                            bool no_orphan, struct dss_sort *sort)
+{
+    struct dss_filter filter;
+    int rc;
+
+    if (no_orphan)
+        rc = dss_filter_build(&filter,
+                              "{\"$AND\": ["
+                              "  {\"DSS::EXT::medium_family\": \"%s\"},"
+                              "  {\"DSS::EXT::medium_id\": \"%s\"},"
+                              "  {\"DSS::EXT::medium_library\": \"%s\"},"
+                              "  {\"$NOR\": [{\"DSS::EXT::state\": \"%s\"}]}"
+                              "]}", rsc_family2str(source->family),
+                              source->name, source->library,
+                              extent_state2str(PHO_EXT_ST_ORPHAN));
+    else
+        rc = dss_filter_build(&filter,
+                              "{\"$AND\": ["
+                              "  {\"DSS::EXT::medium_family\": \"%s\"},"
+                              "  {\"DSS::EXT::medium_id\": \"%s\"},"
+                              "  {\"DSS::EXT::medium_library\": \"%s\"}"
+                              "]}", rsc_family2str(source->family),
+                              source->name, source->library);
+    if (rc)
+        LOG_RETURN(rc, "Failed to build filter for extent retrieval");
+
+    rc = dss_extent_get(dss, &filter, extents, count, sort);
+    dss_filter_free(&filter);
+    if (rc)
+        LOG_RETURN(rc, "Failed to retrieve "FMT_PHO_ID" extents",
+                   PHO_ID(*source));
+
+    return rc;
+}
+
+int get_layout_from_extent(struct dss_handle *dss,
+                           struct extent *extent,
+                           struct layout_info **layout,
+                           int *layout_count)
+{
+    struct dss_filter filter;
+    int rc;
+
+    rc = dss_filter_build(&filter, "{\"DSS::LYT::extent_uuid\": \"%s\"}",
+                          extent->uuid);
+    if (rc)
+        LOG_RETURN(rc, "Failed to build filter for layout retrieval");
+
+    rc = dss_layout_get(dss, &filter, layout, layout_count);
+    dss_filter_free(&filter);
+    if (rc)
+        return rc;
+
+    /* /!\ This works if there is no deduplication on the target extent. If the
+     * same extent is used by multiple layouts (because of deduplication),
+     * fail instead of aborting the caller.
+     */
+    if (*layout_count > 1)
+        LOG_RETURN(-ETOOMANYREFS,
+                   "Extent '%s' is referenced by '%d' layouts, expected at "
+                   "most one", extent->uuid, *layout_count);
+
+    return 0;
+}

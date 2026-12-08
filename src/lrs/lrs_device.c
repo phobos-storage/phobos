@@ -44,6 +44,7 @@
 #include "pho_dss_wrapper.h"
 #include "pho_io.h"
 #include "pho_ldm.h"
+#include "pho_layout.h"
 #include "pho_srl_common.h"
 #include "pho_type_utils.h"
 
@@ -1767,7 +1768,9 @@ out_free:
     return rc;
 }
 
-int dev_format(struct lrs_dev *dev, struct fs_adapter_module *fsa, bool unlock)
+
+int dev_format(struct lrs_dev *dev, struct fs_adapter_module *fsa, bool unlock,
+               bool force)
 {
     struct media_info *medium = dev->ld_dss_media_info;
     struct ldm_fs_space space = {0};
@@ -1805,6 +1808,22 @@ int dev_format(struct lrs_dev *dev, struct fs_adapter_module *fsa, bool unlock)
     strncpy(medium->fs.label, medium->rsc.id.name, sizeof(medium->fs.label));
     medium->fs.label[sizeof(medium->fs.label) - 1] = '\0';
     fields |= FS_LABEL;
+
+    /* A forced format wipes the medium content: delete its extents from
+     * the DSS and update the status of the copies that were holding them,
+     * so that the DSS does not reference the wiped data anymore. This
+     * runs before the mount and the label file creation: if they fail,
+     * the DSS must not keep referencing the wiped content either.
+     */
+    if (force) {
+        rc = delete_medium_extents(dss, &medium->rsc.id);
+        if (rc)
+            pho_warn("Successful format of medium "FMT_PHO_ID" but failed to "
+                     "delete its extents from the DSS (%s): they still "
+                     "reference the wiped medium, run a new format with "
+                     "--force to clean them", PHO_ID(medium->rsc.id),
+                     strerror(-rc));
+    }
 
     rc = dev_mount(dev);
     if (rc)
@@ -1972,7 +1991,8 @@ check_health:
     }
 
 format:
-    rc = dev_format(dev, reqc->params.format.fsa, reqc->req->format->unlock);
+    rc = dev_format(dev, reqc->params.format.fsa, reqc->req->format->unlock,
+                    reqc->req->format->force);
 
 out_response:
     if (!rc) {

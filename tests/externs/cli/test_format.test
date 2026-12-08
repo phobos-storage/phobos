@@ -182,6 +182,22 @@ function test_force_format
     local output="$($phobos tape list -o all)"
     assert_formated "$output" "${tape}"
 
+    # The forced format deleted the extents of the tape from the DSS and
+    # updated the status of the copy that was holding them
+    local extents_count="$($phobos extent list --name ${tape} | wc -l)"
+    [ "${extents_count}" == "0" ] ||
+        error "The forced format of ${tape} should have deleted its extents" \
+              "from the DSS"
+    local copy_status=$($phobos copy list forced_obj1 --output status)
+    [ "${copy_status}" == "incomplete" ] ||
+        error "The copy of forced_obj1 should be incomplete after the" \
+              "forced format of ${tape}, got '${copy_status}'"
+
+    # The forced format above left no extent on the tape: a second forced
+    # format must still succeed
+    $valg_phobos tape format --force ${tape} ||
+        error "Forced format of ${tape} with no extents should have succeeded"
+
     $phobos put /etc/hosts forced_obj2
     rm $file
     $phobos get forced_obj1 $file &&

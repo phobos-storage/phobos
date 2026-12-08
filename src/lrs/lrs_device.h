@@ -134,10 +134,14 @@ int dev_load(struct lrs_dev *dev, struct media_info *medium);
  * \param[in]   dev     Device with a loaded medium to format
  * \param[in]   fsa     Filesystem adapter module
  * \param[in]   unlock  Put admin status to "unlocked" on format success
+ * \param[in]   force   Delete the extents of the medium from the DSS on
+ *                      format success and update the status of the copies
+ *                      that were holding them
  *
  * \return              0 on success, negative error code on failure
  */
-int dev_format(struct lrs_dev *dev, struct fs_adapter_module *fsa, bool unlock);
+int dev_format(struct lrs_dev *dev, struct fs_adapter_module *fsa, bool unlock,
+               bool force);
 
 /**
  * Mount the device's loaded medium

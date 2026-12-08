@@ -32,7 +32,8 @@ phobosd_LDADD=../core/libpho_core.la \
               ../ldm/libpho_ldm.la \
               ../module-loader/libpho_module_loader.la \
               ../io/libpho_io.la \
-              ../daemon/libpho_daemon.la
+              ../daemon/libpho_daemon.la \
+              ../layout/libpho_layout.la
 
 phobosd_LDFLAGS=-Wl,-rpath=$(libdir) -Wl,-rpath=$(pkglibdir)
 
