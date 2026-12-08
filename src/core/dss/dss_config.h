@@ -61,4 +61,12 @@ const char *get_connection_string(void);
  */
 int dss_retry_max_seconds(void);
 
+/**
+ * Check whether the database schema version must be verified when connecting
+ * to the DSS.
+ *
+ * \return true if the check must be done, false otherwise, default is true
+ */
+bool dss_check_db_schema_version(void);
+
 #endif

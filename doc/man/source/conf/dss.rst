@@ -50,3 +50,25 @@ Example:
 
     [dss]
     retry_max_seconds = 128
+
+*check_db_schema_version*
+-------------------------
+
+The **check_db_schema_version** parameter defines whether Phobos verifies, at
+connection time, that the database schema version matches the one expected by
+the Phobos components connecting to it (store client, admin CLI, phobosd and
+phobos_tlc).
+
+The value should be either "true" or "false". The default is "true".
+
+Disabling this check allows connecting to a database whose schema version
+differs from the expected one. This is strongly discouraged, as Phobos may then
+fail or produce inconsistent data when accessing unexpected database
+structures. It is mostly intended for development or recovery purposes.
+
+Example:
+
+.. code:: ini
+
+    [dss]
+    check_db_schema_version = false

@@ -13,6 +13,10 @@
  * Repack: the extents already migrated to the target tape are no longer
    marked as orphan when a repack fails: only the extents not yet migrated
    are.
+ * DSS: add the check_db_schema_version parameter to disable the verification
+   of the database schema version when connecting to the database, for all
+   Phobos components (store client, admin CLI, phobosd and phobos_tlc). It
+   defaults to true, keeping the verification enabled.
 
 ## 3.5.0
  * WARNING: the db schema moves from 3.3 to 3.5 and a migration is needed

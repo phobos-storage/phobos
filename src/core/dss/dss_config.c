@@ -40,10 +40,11 @@ enum pho_cfg_params_dss {
     /* DSS parameters */
     PHO_CFG_DSS_connect_string,
     PHO_CFG_DSS_retry_max_seconds,
+    PHO_CFG_DSS_check_db_schema_version,
 
     /* Delimiters, update when modifying options */
     PHO_CFG_DSS_FIRST = PHO_CFG_DSS_connect_string,
-    PHO_CFG_DSS_LAST  = PHO_CFG_DSS_retry_max_seconds,
+    PHO_CFG_DSS_LAST  = PHO_CFG_DSS_check_db_schema_version,
 };
 
 const struct pho_config_item cfg_dss[] = {
@@ -56,6 +57,11 @@ const struct pho_config_item cfg_dss[] = {
         .section = "dss",
         .name    = "retry_max_seconds",
         .value   = "0", /* no retry by default */
+    },
+    [PHO_CFG_DSS_check_db_schema_version] = {
+        .section = "dss",
+        .name    = "check_db_schema_version",
+        .value   = "true", /* schema version checked by default */
     },
 };
 
@@ -156,4 +162,11 @@ int dss_retry_max_seconds(void)
     max_seconds = PHO_CFG_GET_INT(cfg_dss, PHO_CFG_DSS, retry_max_seconds, 0);
 
     return max_seconds;
+}
+
+bool dss_check_db_schema_version(void)
+{
+    /* fallback to true (check enabled) on failure */
+    return PHO_CFG_GET_BOOL(cfg_dss, PHO_CFG_DSS, check_db_schema_version,
+                            true);
 }

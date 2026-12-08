@@ -164,6 +164,11 @@ int dss_init(struct dss_handle *handle)
 
     (void)PQsetNoticeProcessor(handle->dh_conn, dss_pg_logger, NULL);
 
+    if (!dss_check_db_schema_version()) {
+        pho_warn("Database schema version check is disabled by configuration");
+        return 0;
+    }
+
     return check_db_version(handle);
 }
 
