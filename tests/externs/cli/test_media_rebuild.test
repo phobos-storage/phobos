@@ -56,6 +56,37 @@ function cleanup
     drop_tables
 }
 
+function setup_full_destination
+{
+    setup_tables
+    setup_test_dirs
+
+    # DIRS[2] and DIRS[3] are real size-limited filesystems, the second one
+    # smaller than the first: the media stats of the DSS reflect what the
+    # writes will really get.
+    DIRS=(
+          "$(mktemp -d "$DIR_TEST_IN/test_pho.XXXX")"
+          "$(mktemp -d "$DIR_TEST_IN/test_pho.XXXX")"
+          "$(make_tmp_fs 4M)"
+          "$(make_tmp_fs 2M)"
+         )
+
+    invoke_lrs
+
+    $phobos dir add ${DIRS[@]}
+    $phobos dir format --unlock ${DIRS[@]}
+}
+
+function cleanup_full_destination
+{
+    waive_lrs
+
+    cleanup_tmp_fs "${DIRS[2]}"
+    cleanup_tmp_fs "${DIRS[3]}"
+    cleanup_test_dirs
+    drop_tables
+}
+
 function get_extent_info
 {
     local oid=$1
@@ -318,6 +349,88 @@ function test_media_rebuild_impossible()
     check_number_extent ${DIRS[0]} 1 ${DIRS[2]} 1
 }
 
+function test_media_rebuild_full_destination
+{
+    # The extents are rebuilt in put order. The big extent only fits on
+    # DIRS[2], which it fills enough that the small extent no longer fits
+    # there: the rebuild must then switch to another medium instead of
+    # failing.
+    local big_file="$DIR_TEST_IN/big_file"
+    local small_file="$DIR_TEST_IN/small_file"
+
+    local free_big free_small
+    free_big=$($phobos dir list -o stats.phys_spc_free ${DIRS[2]})
+    free_small=$($phobos dir list -o stats.phys_spc_free ${DIRS[3]})
+
+    local small=$((free_small / 2))
+    local big=$((free_big - small / 2))
+    if (( big <= free_small )); then
+        error "DIRS[2] must have much more room than DIRS[3] for this test"
+    fi
+
+    dd if=/dev/urandom of="$big_file" bs=1024 count=$((big / 1024))
+    dd if=/dev/urandom of="$small_file" bs=1024 count=$((small / 1024))
+
+    # oid1 is put first, so that its big extent is rebuilt first
+    $phobos dir lock ${DIRS[2]} ${DIRS[3]}
+    $phobos put -f dir -l raid1 --lyt-params=repl_count=2 $big_file oid1
+    $phobos put -f dir -l raid1 --lyt-params=repl_count=2 $small_file oid2
+    $phobos dir unlock ${DIRS[@]}
+
+    local output
+    output=$($valg_phobos dir rebuild ${DIRS[0]} 2>&1) ||
+        error "The rebuild should have continued on another medium"
+
+    echo "$output" | grep -q \
+        "is full, the next extents will be rebuilt on another medium" ||
+        error "The second extent should have been rebuilt on another medium"
+
+    check_number_extent ${DIRS[0]} 0 ${DIRS[2]} 1
+
+    local count
+    count="$("$phobos" extent list -n ${DIRS[3]} | wc -l)"
+    if [[ $count -ne 1 ]]; then
+        error "The second rebuilt extent should be on another medium"
+    fi
+}
+
+function test_media_rebuild_continues_after_error
+{
+    # oid2 cannot be rebuilt: the address of its replica on DIRS[2] points
+    # nowhere. The rebuild of oid1 must still happen, and the operation
+    # must return the error of oid2 at the end.
+    $phobos dir lock ${DIRS[2]} ${DIRS[3]} ${DIRS[4]}
+    $phobos put -f dir -l raid1 --lyt-params=repl_count=2 $INPUT_FILE oid1
+    $phobos dir unlock ${DIRS[2]}
+    $phobos dir lock ${DIRS[1]} ${DIRS[3]} ${DIRS[4]}
+    $phobos put -f dir -l raid1 --lyt-params=repl_count=2 $INPUT_FILE oid2
+    $phobos dir unlock ${DIRS[@]}
+
+    local bad_uuid
+    bad_uuid=$(get_extent_info oid2 ${DIRS[2]} ext_uuid)
+    bad_uuid=$(printf '%s' "$bad_uuid" | tr -d "[]'")
+    $PSQL -qc "UPDATE extent SET address='nowhere'
+               WHERE extent_uuid='${bad_uuid}';"
+
+    # DIRS[2] is the only medium left to write the rebuilt extents on
+    $phobos dir lock ${DIRS[3]} ${DIRS[4]}
+
+    set +e
+    output="$($valg_phobos dir rebuild ${DIRS[0]} 2>&1)"
+    rc=$?
+    set -e
+
+    echo "$output" | grep -q "Failed to rebuild an extent of object 'oid2'" ||
+        error "The rebuild of oid2 should have failed"
+
+    if [[ $rc == 0 ]]; then
+        error "The rebuild should return the error of oid2"
+    fi
+
+    # oid1 was rebuilt on DIRS[2], oid2 stays referenced on DIRS[0]
+    check_number_extent ${DIRS[0]} 1 ${DIRS[2]} 2
+}
+
 TESTS=("setup; test_media_rebuild_raid1; cleanup"
        "setup; test_media_rebuild_empty_medium; cleanup"
        "setup 2; test_media_rebuild_no_writable_medium; cleanup"
@@ -325,4 +438,6 @@ TESTS=("setup; test_media_rebuild_raid1; cleanup"
        "setup 5; test_media_rebuild_different_read_media; cleanup"
        "setup 5; test_media_rebuild_read_media_max_frequency; cleanup"
        "setup; test_media_rebuild_order_creation_time; cleanup"
-       "setup; test_media_rebuild_impossible; cleanup")
+       "setup; test_media_rebuild_impossible; cleanup"
+       "setup_full_destination; test_media_rebuild_full_destination; cleanup_full_destination"
+       "setup 5; test_media_rebuild_continues_after_error; cleanup")
