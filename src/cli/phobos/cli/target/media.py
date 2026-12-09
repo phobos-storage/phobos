@@ -711,7 +711,9 @@ class MediaOptHandler(BaseResourceOptHandler):
                 tags = self.params.get('tags', [])
                 adm.repack(self.family, self.params.get('res'), self.library,
                            tags, target, empty,
-                           self.params.get('ignore_check', False))
+                           self.params.get('ignore_check', False),
+                           auto_rebuild=not self.params.get('no_rebuild',
+                                                            False))
         except EnvironmentError as err:
             self.logger.error(env_error_format(err))
             sys.exit(abs(err.errno))
