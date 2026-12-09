@@ -290,6 +290,12 @@ int phobos_admin_format(struct admin_handle *adm, const struct pho_id *ids,
  * put allowed and not full) and large enough, and that it does not
  * already hold a copy of this data, unless \p ignore_layout_check is set.
  *
+ * The extents that could not be copied, e.g. because of a read error,
+ * are rebuilt from the other copies of their objects when \p auto_rebuild
+ * is set, so that the repack can still empty the source medium. The
+ * source medium is only formatted once no layout references an extent of
+ * it anymore.
+ *
  * \param[in]       adm             Admin module handle.
  * \param[in]       source          Source medium ID.
  * \param[in]       tags            Tags for the destination medium.
@@ -302,6 +308,11 @@ int phobos_admin_format(struct admin_handle *adm, const struct pho_id *ids,
  *                                  medium does not already hold a copy of
  *                                  the data of the source medium. Only
  *                                  allowed with an explicit \p target.
+ * \param[in]       auto_rebuild    Rebuild the extents that could not be
+ *                                  copied from the other copies of their
+ *                                  objects. When false, a copy failure
+ *                                  fails the repack and leaves the source
+ *                                  medium locked.
  *
  * \return                          0     on success,
  *                                 -errno on failure.
@@ -311,7 +322,7 @@ int phobos_admin_format(struct admin_handle *adm, const struct pho_id *ids,
 int phobos_admin_repack(struct admin_handle *adm, const struct pho_id *source,
                         struct string_array *tags,
                         const struct pho_id *target, bool empty,
-                        bool ignore_layout_check);
+                        bool ignore_layout_check, bool auto_rebuild);
 
 /*
  * Ping the lrs phobosd daemon to check if it is online or not.

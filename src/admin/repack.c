@@ -692,7 +692,7 @@ static int _repack_migrate_extents(struct admin_handle *adm,
 int phobos_admin_repack(struct admin_handle *adm, const struct pho_id *source,
                         struct string_array *tags,
                         const struct pho_id *target, bool empty,
-                        bool ignore_layout_check)
+                        bool ignore_layout_check, bool auto_rebuild)
 {
     /* Order the extents to copy by creation time: they are generally
      * sequential on the tape, so this reduces the tape workload.
@@ -709,6 +709,7 @@ int phobos_admin_repack(struct admin_handle *adm, const struct pho_id *source,
     struct pho_ext_loc loc_target = {0};
     struct io_adapter_module *ioa = {0};
     struct string_array src_tags = {0};
+    struct media_info source_med = {0};
     struct pho_id target_medium = {0};
     struct pho_id *avoid_media = NULL;
     struct string_array *ptr_tags;
@@ -912,8 +913,26 @@ release:
     }
 
     if (copy_rc) {
-        rc = copy_rc;
-        goto free_all;
+        const struct pho_id *rebuild_target = &allocated;
+
+        if (!auto_rebuild) {
+            rc = copy_rc;
+            goto free_all;
+        }
+
+        /* The extents that could not be copied are still referenced by
+         * their layouts and stay on the source medium: rebuild them.
+         */
+        if (is_medium_global_error(iod_target.iod_rc))
+            rebuild_target = NULL;
+
+        pho_id_copy(&source_med.rsc.id, source);
+        rc = phobos_admin_media_rebuild(adm, &source_med, 1, rebuild_target,
+                                        true);
+        if (rc)
+            LOG_GOTO(free_all, rc,
+                     "Failed to rebuild the extents left on "FMT_PHO_ID,
+                     PHO_ID(*source));
     }
 
     /* The source stays administratively locked during the format: only a
