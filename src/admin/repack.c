@@ -625,9 +625,8 @@ static int _repack_copy_extents(struct admin_handle *adm,
             if (!first_rc)
                 first_rc = rc;
             /* An error on the target side is reported at the release and
-             * marks the target failed: migrating the copied extents to it
-             * would make them unreadable, and writing more of them is
-             * pointless, so stop the pass.
+             * leaves the target unwritable, failed or full: writing more
+             * extents to it is pointless, so stop the pass.
              */
             if (iod_target->iod_rc)
                 break;
@@ -862,7 +861,12 @@ int phobos_admin_repack(struct admin_handle *adm, const struct pho_id *source,
      * above, only count them here.
      */
     if (copy_rc) {
-        if (iod_target.iod_rc) {
+        /* A medium-global error on the target (e.g. ENOSPC on a full
+         * medium) does not fail it: the LRS marks it full at the release,
+         * so the extents already copied to it stay readable and are
+         * migrated below, like on a read failure.
+         */
+        if (iod_target.iod_rc && !is_medium_global_error(iod_target.iod_rc)) {
             /* Nothing must be migrated to a target the LRS will mark
              * failed: migrating the copied extents to it would make them
              * unreadable. Orphan the new extents and keep the layouts on
