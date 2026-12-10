@@ -555,7 +555,7 @@ class Client: # pylint: disable=too-many-public-methods
 
         rc = LIBPHOBOS_ADMIN.phobos_admin_media_rebuild( \
                                 byref(self.handle), c_id(*med_ids),
-                                len(med_ids))
+                                len(med_ids), None, True)
         if rc:
             raise EnvironmentError(rc, f"Failed to rebuild media(s) '{media}'")
 

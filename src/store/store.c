@@ -1550,6 +1550,14 @@ static int store_end_rebuilder_xfer(struct phobos_handle *pho,
         LOG_RETURN(rc, "Error while updating rebuilt copy status to %s",
                    copy_status2str(copy.copy_status));
 
+    /* Save the medium that really received the rebuilt extent: the caller
+     * uses it to write the next extents of the same rebuild on the same
+     * medium.
+     */
+    if (xfer->xd_params.rebuild.n_extents == 1)
+        xfer->xd_params.rebuild.media_written =
+            pho_id_dup(&new_layout->extents[0].media);
+
     return 0;
 }
 
@@ -2847,9 +2855,10 @@ static int rebuild_params_check(const struct pho_xfer_rebuild_params *rp)
         LOG_RETURN(-EINVAL, "extents_idx and n_extents must be set "
                    "together");
 
-    if (rp->n_extents != 1 && rp->media_read != NULL)
-        LOG_RETURN(-EINVAL, "media_read is only supported when rebuilding "
-                   "a single extent");
+    if (rp->n_extents != 1 && (rp->media_read != NULL ||
+                               rp->media_write != NULL))
+        LOG_RETURN(-EINVAL, "media_read and media_write are only supported "
+                   "when rebuilding a single extent");
 
     return 0;
 }
@@ -2963,6 +2972,8 @@ static void xfer_rebuild_param_clean(struct pho_xfer_desc *xfer)
     pho_attrs_free(&xfer->xd_params.rebuild.put.lyt_params);
     free((void *) xfer->xd_params.rebuild.extents_idx);
     free((void *)xfer->xd_params.rebuild.media_read);
+    free((void *)xfer->xd_params.rebuild.media_write);
+    free((void *)xfer->xd_params.rebuild.media_written);
 }
 
 static void (*xfer_param_cleaner[PHO_XFER_OP_LAST])(struct pho_xfer_desc *) = {

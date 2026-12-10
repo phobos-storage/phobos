@@ -79,13 +79,26 @@ static inline gboolean group_key_equal(gconstpointer a, gconstpointer b)
 }
 
 /**
- * Rebuild all the extents of a copy on \p med.
+ * Rebuild one extent on the current write medium of the operation, if any.
+ * When that medium is full, retry the extent on a medium chosen by the LRS,
+ * which becomes the current medium of the next extents. The current medium
+ * only changes on saturation: an extent that cannot be written there
+ * because of the placement rules is rebuilt on another medium, but the
+ * following extents still target the current one.
  *
- * @param[in] item    the item to rebuild
+ * @param[in]     re              The extent to rebuild
+ * @param[in/out] write_med       The current write medium, set from the
+ *                                medium of the first rebuilt extent
+ * @param[in/out] has_write_med   Whether \p write_med is set
+ * @param[in]     allow_fallback  Switch to another medium when the current
+ *                                one is full
  *
  * @return 0 on success, negated errno on failure
  */
-int rebuild_copy(struct rebuild_extent *rebuild_extent);
+int rebuild_extent_on_current_medium(struct rebuild_extent *re,
+                                     struct pho_id *write_med,
+                                     bool *has_write_med,
+                                     bool allow_fallback);
 
 /**
  * Retrieve the extents to rebuild for each copy and computes the frequency

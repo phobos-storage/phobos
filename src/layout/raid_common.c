@@ -725,6 +725,47 @@ static void raid_writer_rebuilder_build_allocation_req(
             avoid_idx++;
         }
     }
+
+    /* A targeted rebuild keeps writing to the medium of its previous
+     * extents, but never at the cost of the placement rules: a target that
+     * already holds an extent of the split to rebuild, or that does not
+     * match the family or library of the write, is dropped and the LRS
+     * picks a medium that complies with the avoid list above.
+     */
+    if (is_rebuilder(proc) && n_extents == 1 &&
+        proc->xfer->xd_params.rebuild.media_write != NULL) {
+        const struct pho_id *media_write =
+            proc->xfer->xd_params.rebuild.media_write;
+        bool target_breaks_placement = false;
+
+        for (i = 0; i < proc->src_layout->ext_count; i++) {
+            struct extent *extent = &proc->src_layout->extents[i];
+
+            if (extent_is_in_current_split(io_context, extent) &&
+                pho_id_equal(media_write, &extent->media)) {
+                target_breaks_placement = true;
+                break;
+            }
+        }
+
+        if (target_breaks_placement ||
+            put_params->family != media_write->family ||
+            (put_params->library != NULL &&
+             strcmp(put_params->library, media_write->library) != 0)) {
+            pho_warn("Rebuild target "FMT_PHO_ID" breaks the placement rules"
+                     " of the extent to rebuild, the LRS will pick another "
+                     "medium", PHO_ID(*media_write));
+        } else {
+            req->walloc->media[0]->target_med =
+                xmalloc(sizeof(*req->walloc->media[0]->target_med));
+            pho_resource_id__init(req->walloc->media[0]->target_med);
+            req->walloc->media[0]->target_med->family = media_write->family;
+            req->walloc->media[0]->target_med->name =
+                xstrdup(media_write->name);
+            req->walloc->media[0]->target_med->library =
+                xstrdup(media_write->library);
+        }
+    }
 }
 
 /* The older a ctime is, the higher its priority. */

@@ -358,9 +358,12 @@ class XferRebuildParams(Structure): # pylint: disable=too-few-public-methods, to
         ("extents_idx", POINTER(c_int)),
         ("n_extents", c_size_t),
         ("media_read", POINTER(Id)),
+        ("media_write", POINTER(Id)),
+        ("media_written", POINTER(Id)),
     ]
 
-    def __init__(self, get, put, extents_idx=None, media_read=None):
+    def __init__(self, get, put, extents_idx=None, media_read=None,
+                 media_write=None):
         super().__init__()
         self.get = get
         self.put = put
@@ -376,6 +379,13 @@ class XferRebuildParams(Structure): # pylint: disable=too-few-public-methods, to
             self.media_read = pointer(media_read)
         else:
             self.media_read = None
+
+        if media_write:
+            self.media_write = pointer(media_write)
+        else:
+            self.media_write = None
+
+        self.media_written = None
 
 class RebuildParams(namedtuple('RebuildParams', '')):
     """

@@ -36,7 +36,9 @@
 
 #include "rebuild.h"
 
-int rebuild_copy(struct rebuild_extent *rebuild_extent)
+static int rebuild_copy(struct rebuild_extent *rebuild_extent,
+                        const struct pho_id *media_write,
+                        struct pho_id *media_written)
 {
     struct pho_xfer_target target = {0};
     struct pho_xfer_desc xfer = {0};
@@ -63,11 +65,46 @@ int rebuild_copy(struct rebuild_extent *rebuild_extent)
         xfer.xd_params.rebuild.media_read =
             pho_id_dup(rebuild_extent->media_to_read);
 
+    if (media_write != NULL)
+        xfer.xd_params.rebuild.media_write = pho_id_dup(media_write);
+
     rc = phobos_copy_rebuild(&xfer, 1);
-    if (rc)
+    if (rc) {
         pho_error(rc, "Failed to rebuild copy");
+    } else if (media_written != NULL &&
+               xfer.xd_params.rebuild.media_written != NULL) {
+        pho_id_copy(media_written, xfer.xd_params.rebuild.media_written);
+    }
 
     pho_xfer_desc_clean(&xfer);
+
+    return rc;
+}
+
+int rebuild_extent_on_current_medium(struct rebuild_extent *re,
+                                     struct pho_id *write_med,
+                                     bool *has_write_med,
+                                     bool allow_fallback)
+{
+    struct pho_id media_written = {0};
+    int rc;
+
+    rc = rebuild_copy(re, *has_write_med ? write_med : NULL, &media_written);
+    if (rc == -ENOSPC && *has_write_med && allow_fallback) {
+        /* shortcut: the full medium is not explicitly excluded from the
+         * retry, the LRS discards it from its own size stats; add an
+         * exclusion list if a full medium ever gets reallocated here.
+         */
+        pho_warn("Rebuild medium "FMT_PHO_ID" is full, the next extents will "
+                 "be rebuilt on another medium", PHO_ID(*write_med));
+        *has_write_med = false;
+        rc = rebuild_copy(re, NULL, &media_written);
+    }
+
+    if (rc == 0 && !*has_write_med) {
+        pho_id_copy(write_med, &media_written);
+        *has_write_med = true;
+    }
 
     return rc;
 }
