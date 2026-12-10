@@ -2835,15 +2835,35 @@ int phobos_undelete(struct pho_xfer_desc *xfers, size_t num_xfers)
     return phobos_xfer(xfers, num_xfers, NULL, NULL);
 }
 
+/** Check the cross-field rules of the REBUILD parameters. The rules that
+ * depend on the layout are enforced by the layout modules.
+ */
+static int rebuild_params_check(const struct pho_xfer_rebuild_params *rp)
+{
+    /* The extent list and its count must be set together, or both left
+     * unset to rebuild all the missing extents.
+     */
+    if ((rp->n_extents == 0) != (rp->extents_idx == NULL))
+        LOG_RETURN(-EINVAL, "extents_idx and n_extents must be set "
+                   "together");
+
+    if (rp->n_extents != 1 && rp->media_read != NULL)
+        LOG_RETURN(-EINVAL, "media_read is only supported when rebuilding "
+                   "a single extent");
+
+    return 0;
+}
+
 int phobos_copy_rebuild(struct pho_xfer_desc *xfers, size_t num_xfers)
 {
     phobos_prepare_xfer(xfers, num_xfers, PHO_XFER_OP_REBUILD, true);
 
     for (size_t i = 0; i < num_xfers; i++) {
-        if (xfers[i].xd_params.rebuild.n_extents > 0 &&
-            xfers[i].xd_params.rebuild.extents_idx == NULL) {
-            xfers[i].xd_rc = -EINVAL;
-            return -EINVAL;
+        int rc = rebuild_params_check(&xfers[i].xd_params.rebuild);
+
+        if (rc) {
+            xfers[i].xd_rc = rc;
+            return rc;
         }
     }
 

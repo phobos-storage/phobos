@@ -165,7 +165,7 @@ static size_t split_src_layout_n_extent(struct layout_info *layout,
 }
 
 /* Check if an index is in the extent list to rebuild */
-static bool layout_idx_in_extent_list(struct pho_data_processor *proc,
+static bool layout_idx_in_extent_list(const struct pho_data_processor *proc,
                                       size_t layout_idx)
 {
     const int *extents_idx = proc->xfer->xd_params.rebuild.extents_idx;
@@ -207,6 +207,13 @@ bool rebuilder_validate_extent_list(struct pho_data_processor *proc,
 
         for (int i = 0; i < n_extents_idx; i++) {
             if (extents_idx[i] < 0 || extents_idx[i] > max_layout_idx)
+                return false;
+
+            /* An extent to rebuild is damaged, not missing: it must be
+             * present in the layout.
+             */
+            if (extent_from_layout_idx(layout->extents, layout->ext_count,
+                                       extents_idx[i]) == NULL)
                 return false;
 
             if (extents_idx[i] >= first_layout_idx &&
@@ -895,19 +902,6 @@ static void raid_writer_set_extent_info(struct raid_io_context *io_context,
         raid_set_extent_info(&extents[i], medium[i], extent_idx + i, offset);
 }
 
-static bool extent_from_rebuild_list(const struct pho_data_processor *proc,
-                                     int idx)
-{
-    const struct pho_xfer_rebuild_params *params =
-        &proc->xfer->xd_params.rebuild;
-
-    for (size_t i = 0; i < params->n_extents; i++)
-        if (params->extents_idx[i] == idx)
-            return true;
-
-    return false;
-}
-
 static void raid_rebuilder_set_extent_info(struct pho_data_processor *proc,
                                            struct raid_io_context *io_context,
                                            pho_resp_write_elt_t **medium,
@@ -924,7 +918,7 @@ static void raid_rebuilder_set_extent_info(struct pho_data_processor *proc,
         bool rebuild_extent;
 
         if (proc->xfer->xd_params.rebuild.n_extents > 0)
-            rebuild_extent = extent_from_rebuild_list(proc, i);
+            rebuild_extent = layout_idx_in_extent_list(proc, i);
         else
             rebuild_extent = !extent_from_layout_idx(layout->extents,
                                                      layout->ext_count, i);
