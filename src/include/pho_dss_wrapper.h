@@ -222,6 +222,52 @@ int dss_move_object_to_deprecated(struct dss_handle *handle,
                                   int obj_cnt);
 
 /**
+ * Overwrite an object in one transaction: move its current version from
+ * "object" to "deprecated_object", insert the new version and the new
+ * version's copy. Either all three happen or none does.
+ *
+ * @param[in] handle    DSS handle
+ * @param[in] new_obj   The new version: oid, uuid, version and every field
+ *                      of a full insert must be filled
+ * @param[in] new_copy  The new version's copy
+ *
+ * @return              0 if success, negated errno code on failure
+ */
+int dss_object_overwrite(struct dss_handle *handle,
+                         struct object_info *new_obj,
+                         struct copy_info *new_copy);
+
+/**
+ * Create an object in one transaction: insert its first version and that
+ * version's copy. Either both happen or neither does.
+ *
+ * @param[in] handle    DSS handle
+ * @param[in] new_obj   The object: oid, uuid, version and every field of a
+ *                      full insert must be filled
+ * @param[in] new_copy  Its copy
+ *
+ * @return              0 if success, negated errno code on failure
+ */
+int dss_object_create(struct dss_handle *handle, struct object_info *new_obj,
+                      struct copy_info *new_copy);
+
+/**
+ * Roll back a version of an object in one transaction: delete its copy and
+ * the version, and make the previous version, if any, live again. Either
+ * all of it happens or none does.
+ *
+ * @param[in] handle    DSS handle
+ * @param[in] obj       The version to remove, oid must be filled
+ * @param[in] copy      Its copy: object uuid, version and copy name
+ * @param[in] prev_obj  The deprecated version to make live again, uuid and
+ *                      version must be filled; NULL if there is none
+ *
+ * @return              0 if success, negated errno code on failure
+ */
+int dss_object_rollback(struct dss_handle *handle, struct object_info *obj,
+                        struct copy_info *copy, struct object_info *prev_obj);
+
+/**
  * Move an object from the "deprecated_object" table to the "object" table
  *
  * @param[in] handle    DSS handle

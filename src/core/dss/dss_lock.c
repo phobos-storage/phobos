@@ -201,6 +201,18 @@ static int dss_build_lock_id_list(PGconn *conn, const void *item_list,
     return 0;
 }
 
+/**
+ * Execute the lock table write \p request in a transaction, so that it is not
+ * replayed once committed.
+ */
+static int execute_lock_write(PGconn *conn, GString *request, PGresult **res)
+{
+    g_string_prepend(request, "BEGIN;");
+
+    return execute_and_commit_or_rollback(conn, request, res,
+                                          PGRES_COMMAND_OK);
+}
+
 static int basic_lock(struct dss_handle *handle, enum dss_type lock_type,
                       const char *lock_id, int owner,
                       const char *hostname, int lock_flags)
@@ -222,7 +234,7 @@ static int basic_lock(struct dss_handle *handle, enum dss_type lock_type,
                     owner, hostname,
                     lock_flags & LOCATE_LOCK ? "now()" : "NULL");
 
-    rc = execute(conn, request->str, &res, PGRES_COMMAND_OK);
+    rc = execute_lock_write(conn, request, &res);
 
     PQclear(res);
     g_string_free(request, true);
@@ -277,7 +289,7 @@ static int basic_refresh(struct dss_handle *handle, enum dss_type lock_type,
                         ";",
                         dss_type_names[lock_type], lock_id, owner, hostname);
 
-    rc = execute(conn, request->str, &res, PGRES_COMMAND_OK);
+    rc = execute_lock_write(conn, request, &res);
     if (rc)
         goto out;
 
@@ -317,7 +329,7 @@ static int basic_unlock(struct dss_handle *handle, enum dss_type lock_type,
                         dss_type_names[lock_type], lock_id,
                         owner, hostname);
 
-    rc = execute(conn, request->str, &res, PGRES_COMMAND_OK);
+    rc = execute_lock_write(conn, request, &res);
     if (rc)
         goto out;
 
@@ -381,6 +393,39 @@ out_cleanup:
     return rc;
 }
 
+/**
+ * Release the lock \p lock_id if this owner and host hold it: a lock request
+ * that failed with -ECOMM may have been committed, with only its reply lost.
+ */
+static void unlock_if_held(struct dss_handle *handle, enum dss_type lock_type,
+                           const char *lock_id, int owner,
+                           const char *hostname)
+{
+    GString *request = g_string_new("");
+    PGresult *res = NULL;
+    int rc;
+
+    lock_type = lock_type != DSS_DEPREC ? lock_type : DSS_OBJECT;
+
+    g_string_printf(request,
+                    "DELETE FROM lock "
+                       WHERE_ID
+                    "  AND owner = %d AND hostname = '%s'"
+                    ";",
+                    dss_type_names[lock_type], lock_id, owner, hostname);
+
+    rc = execute_lock_write(handle->dh_conn, request, &res);
+    if (rc)
+        pho_error(rc, "Cannot release lock %s after a lost lock request, "
+                      "it may be left behind", lock_id);
+    else if (get_nb_affected_rows(res) == 1)
+        pho_info("Lock %s was taken, only its reply was lost; released",
+                 lock_id);
+
+    PQclear(res);
+    g_string_free(request, true);
+}
+
 static int dss_lock_rollback(struct dss_handle *handle, enum dss_type type,
                              GString **ids, int rollback_cnt)
 {
@@ -436,6 +481,9 @@ int _dss_lock(struct dss_handle *handle, enum dss_type type,
             break;
         }
     }
+
+    if (rc == -ECOMM && i < item_cnt)
+        unlock_if_held(handle, type, ids[i]->str, lock_pid, lock_hostname);
 
     if (rc)
         dss_lock_rollback(handle, type, ids, i - 1);

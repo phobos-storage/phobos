@@ -60,18 +60,37 @@ int dss_unlock(struct dss_handle *handle, enum dss_type type,
     return (int)mock();
 }
 
-int dss_object_insert(struct dss_handle *hdl, struct object_info *obj_lst,
-                      int obj_cnt, enum dss_set_action action)
+/* the new version and its copy must name the same object version */
+static void check_new_copy(const struct object_info *new_obj,
+                           const struct copy_info *new_copy, int version)
 {
-    (void)hdl; (void)obj_lst; (void)obj_cnt; (void)action;
+    assert_int_equal(new_obj->version, version);
+    assert_int_equal(new_copy->version, version);
+    assert_non_null(new_obj->uuid);
+    assert_string_equal(new_copy->object_uuid, new_obj->uuid);
+    assert_int_equal(new_copy->copy_status, PHO_COPY_STATUS_INCOMPLETE);
+}
+
+int dss_object_create(struct dss_handle *handle, struct object_info *new_obj,
+                      struct copy_info *new_copy)
+{
+    (void)handle;
+
+    check_new_copy(new_obj, new_copy, 1);
+    assert_int_equal(strlen(new_obj->uuid), UUID_LEN - 1);
 
     return (int)mock();
 }
 
-int dss_object_delete(struct dss_handle *hdl, struct object_info *obj_lst,
-                      int obj_cnt)
+/* whether the last dss_object_rollback was given a previous version */
+static bool rollback_had_prev;
+
+int dss_object_rollback(struct dss_handle *handle, struct object_info *obj,
+                        struct copy_info *copy, struct object_info *prev_obj)
 {
-    (void)hdl; (void)obj_lst; (void)obj_cnt;
+    (void)handle; (void)obj; (void)copy;
+
+    rollback_had_prev = (prev_obj != NULL);
 
     return (int)mock();
 }
@@ -105,6 +124,7 @@ int dss_object_get(struct dss_handle *hdl, const struct dss_filter *filter,
     memset(*obj_ls, 0, *obj_cnt * sizeof(**obj_ls));
 
     for (i = 0; i < *obj_cnt; ++i) {
+        (*obj_ls)[i].oid = "dummy_object";
         (*obj_ls)[i].version = 7;
         (*obj_ls)[i].uuid = xstrdup("abcdefgh12345678");
     }
@@ -118,14 +138,6 @@ do {                                                                           \
     if (_rc == 0)                                                              \
         will_return(dss_object_get, _cnt);                                     \
 } while (0)
-
-int dss_copy_insert(struct dss_handle *hdl, struct copy_info *copy_lst,
-                    int copy_cnt, enum dss_set_action action)
-{
-    (void)hdl; (void)copy_lst; (void)copy_cnt; (void)action;
-
-    return (int)mock();
-}
 
 int dss_lazy_find_copy(struct dss_handle *hdl, const char *uuid,
                        int version, const char *copy_name,
@@ -145,14 +157,6 @@ int dss_lazy_find_copy(struct dss_handle *hdl, const char *uuid,
     memset(*copy, 0, 1 * sizeof(**copy));
 
     return rc;
-}
-
-int dss_copy_delete(struct dss_handle *hdl, struct copy_info *copy_lst,
-                    int copy_cnt)
-{
-    (void)hdl; (void)copy_lst; (void)copy_cnt;
-
-    return (int)mock();
 }
 
 int dss_deprecated_object_get(struct dss_handle *hdl,
@@ -231,20 +235,14 @@ do {                                                                           \
         will_return(dss_layout_get, _cnt);                                     \
 } while (0)
 
-int dss_move_object_to_deprecated(struct dss_handle *handle,
-                                  struct object_info *obj_list,
-                                  int obj_cnt)
+int dss_object_overwrite(struct dss_handle *handle,
+                         struct object_info *new_obj,
+                         struct copy_info *new_copy)
 {
-    (void)handle; (void)obj_list; (void)obj_cnt;
+    (void)handle;
 
-    return (int)mock();
-}
-
-int dss_move_deprecated_to_object(struct dss_handle *handle,
-                                  struct object_info *obj_list,
-                                  int obj_cnt)
-{
-    (void)handle; (void)obj_list; (void)obj_cnt;
+    /* dss_object_get() returns version 7 */
+    check_new_copy(new_obj, new_copy, 8);
 
     return (int)mock();
 }
@@ -324,6 +322,16 @@ static const struct pho_xfer_desc PUT_XFER = {
     .xd_targets = &PUT_XFER_TARGET,
 };
 
+/* the version a lost request may have committed is recorded for the cleanup */
+static void check_uncertain_version(struct pho_xfer_target *target,
+                                    int version)
+{
+    assert_non_null(target->xt_objuuid);
+    assert_int_equal(target->xt_version, version);
+    free(target->xt_objuuid);
+    target->xt_objuuid = NULL;
+}
+
 static void oms_dss_lock_failure(void **state)
 {
     struct pho_xfer_desc xfer = PUT_XFER;
@@ -338,7 +346,77 @@ static void oms_dss_lock_failure(void **state)
     assert_int_equal(rc, -EINVAL);
 }
 
-static void oms_dss_object_insert_failure_without_overwrite(void **state)
+static void oms_dss_object_create_failure(void **state)
+{
+    struct pho_xfer_desc xfer = PUT_XFER;
+    int rc;
+
+    (void)state;
+
+    xfer.xd_targets->xt_objuuid = NULL;
+
+    will_return(pho_attrs_to_json, 0);
+    will_return(dss_lock, 0);
+    will_return(dss_object_create, -EINVAL);
+    will_return(dss_unlock, 0);
+    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
+                        NULL, NULL);
+    assert_int_equal(rc, -EINVAL);
+    assert_null(xfer.xd_targets->xt_objuuid);
+}
+
+/* lost connection, object not found: the creation failed */
+static void oms_dss_object_create_lost_connection(void **state)
+{
+    struct pho_xfer_desc xfer = PUT_XFER;
+    int rc;
+
+    (void)state;
+
+    xfer.xd_targets->xt_objuuid = NULL;
+
+    will_return(pho_attrs_to_json, 0);
+    will_return(dss_lock, 0);
+    will_return(dss_object_create, -ECOMM);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(0, 0);
+    will_return(dss_unlock, 0);
+    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
+                        NULL, NULL);
+    assert_int_equal(rc, -ECOMM);
+    check_uncertain_version(xfer.xd_targets, 1);
+
+    /* the check fails with -ECOMM too and is tried again */
+    will_return(pho_attrs_to_json, 0);
+    will_return(dss_lock, 0);
+    will_return(dss_object_create, -ECOMM);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(-ECOMM, 0);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(0, 0);
+    will_return(dss_unlock, 0);
+    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
+                        NULL, NULL);
+    assert_int_equal(rc, -ECOMM);
+    check_uncertain_version(xfer.xd_targets, 1);
+
+    /* the check fails twice: the creation is reported as failed */
+    will_return(pho_attrs_to_json, 0);
+    will_return(dss_lock, 0);
+    will_return(dss_object_create, -ECOMM);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(-ECOMM, 0);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(-ECOMM, 0);
+    will_return(dss_unlock, 0);
+    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
+                        NULL, NULL);
+    assert_int_equal(rc, -ECOMM);
+    check_uncertain_version(xfer.xd_targets, 1);
+}
+
+/* lost reply after the COMMIT: the object is found, the creation succeeded */
+static void oms_dss_object_create_committed_reply_lost(void **state)
 {
     struct pho_xfer_desc xfer = PUT_XFER;
     int rc;
@@ -347,11 +425,17 @@ static void oms_dss_object_insert_failure_without_overwrite(void **state)
 
     will_return(pho_attrs_to_json, 0);
     will_return(dss_lock, 0);
-    will_return(dss_object_insert, -EINVAL);
+    will_return(dss_object_create, -ECOMM);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(0, 1);
     will_return(dss_unlock, 0);
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
-    assert_int_equal(rc, -EINVAL);
+    assert_int_equal(rc, 0);
+    assert_int_equal(xfer.xd_targets->xt_version, 1);
+    assert_int_equal(strlen(xfer.xd_targets->xt_objuuid), UUID_LEN - 1);
+
+    free(xfer.xd_targets->xt_objuuid);
 }
 
 static struct pho_xfer_target OVERWRITE_XFER_TARGET = {
@@ -380,7 +464,7 @@ static void oms_dss_filter_build_failure_with_overwrite(void **state)
     assert_int_equal(rc, -ENOMEM);
 }
 
-static void oms_dss_object_insert_failure_with_fake_overwrite(void **state)
+static void oms_dss_object_create_failure_with_fake_overwrite(void **state)
 {
     struct pho_xfer_desc xfer = OVERWRITE_XFER;
     int rc;
@@ -391,7 +475,7 @@ static void oms_dss_object_insert_failure_with_fake_overwrite(void **state)
     will_return(dss_lock, 0);
     will_return(dss_filter_build, 0);
     MOCK_DSS_OBJECT_GET(0, 0);
-    will_return(dss_object_insert, -EINVAL);
+    will_return(dss_object_create, -EINVAL);
     will_return(dss_unlock, 0);
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
@@ -407,76 +491,146 @@ static void oms_dss_object_insert_failure_with_fake_overwrite(void **state)
     assert_int_equal(rc, -EINVAL);
 }
 
-static void oms_dss_object_move_failure_with_overwrite(void **state)
+static void oms_dss_object_overwrite_failure(void **state)
 {
     struct pho_xfer_desc xfer = OVERWRITE_XFER;
     int rc;
 
     (void)state;
 
-    will_return(pho_attrs_to_json, 0);
-    will_return(dss_lock, 0);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_OBJECT_GET(0, 1);
-    will_return(dss_move_object_to_deprecated, -ENOENT);
-    will_return(dss_unlock, 0);
-    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
-                        NULL, NULL);
-    assert_int_equal(rc, -ENOENT);
-}
-
-static void oms_dss_object_insert_failure_with_overwrite(void **state)
-{
-    struct pho_xfer_desc xfer = OVERWRITE_XFER;
-    int rc;
-
-    (void)state;
+    xfer.xd_targets->xt_objuuid = NULL;
 
     will_return(pho_attrs_to_json, 0);
     will_return(dss_lock, 0);
     will_return(dss_filter_build, 0);
     MOCK_DSS_OBJECT_GET(0, 1);
-    will_return(dss_move_object_to_deprecated, 0);
-    will_return(dss_object_insert, -EINVAL);
+    will_return(dss_object_overwrite, -EINVAL);
     will_return(dss_unlock, 0);
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
     assert_int_equal(rc, -EINVAL);
+    assert_null(xfer.xd_targets->xt_objuuid);
 }
 
-static void oms_dss_filter_build_failure(void **state)
+/* lost connection, new version not live: the overwrite failed */
+static void oms_dss_object_overwrite_lost_connection(void **state)
 {
-    struct pho_xfer_desc xfer = PUT_XFER;
+    struct pho_xfer_desc xfer = OVERWRITE_XFER;
     int rc;
 
     (void)state;
 
+    xfer.xd_targets->xt_objuuid = NULL;
+
     will_return(pho_attrs_to_json, 0);
     will_return(dss_lock, 0);
-    will_return(dss_object_insert, 0);
-    will_return(dss_filter_build, -ENOMEM);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(0, 1);
+    will_return(dss_object_overwrite, -ECOMM);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(0, 0);
     will_return(dss_unlock, 0);
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
-    assert_int_equal(rc, -ENOMEM);
-}
+    assert_int_equal(rc, -ECOMM);
+    check_uncertain_version(xfer.xd_targets, 8);
 
-static void oms_dss_object_get_failure(void **state)
-{
-    struct pho_xfer_desc xfer = PUT_XFER;
-    int rc;
-
-    (void)state;
-
+    /* the check fails twice: the overwrite is reported as failed */
     will_return(pho_attrs_to_json, 0);
     will_return(dss_lock, 0);
-    will_return(dss_object_insert, 0);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(0, 1);
+    will_return(dss_object_overwrite, -ECOMM);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(-ECOMM, 0);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(-ECOMM, 0);
+    will_return(dss_unlock, 0);
+    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
+                        NULL, NULL);
+    assert_int_equal(rc, -ECOMM);
+    check_uncertain_version(xfer.xd_targets, 8);
+
+    /* a check failing with another error is not retried */
+    will_return(pho_attrs_to_json, 0);
+    will_return(dss_lock, 0);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(0, 1);
+    will_return(dss_object_overwrite, -ECOMM);
     will_return(dss_filter_build, 0);
     MOCK_DSS_OBJECT_GET(-EINVAL, 0);
     will_return(dss_unlock, 0);
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
+    assert_int_equal(rc, -ECOMM);
+    check_uncertain_version(xfer.xd_targets, 8);
+}
+
+/* lost reply after the COMMIT: the new version is live, the overwrite
+ * succeeded
+ */
+static void oms_dss_object_overwrite_committed_reply_lost(void **state)
+{
+    struct pho_xfer_desc xfer = OVERWRITE_XFER;
+    int rc;
+
+    (void)state;
+
+    will_return(pho_attrs_to_json, 0);
+    will_return(dss_lock, 0);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(0, 1);
+    will_return(dss_object_overwrite, -ECOMM);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(0, 1);
+    will_return(dss_unlock, 0);
+    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
+                        NULL, NULL);
+    assert_int_equal(rc, 0);
+    assert_int_equal(xfer.xd_targets->xt_version, 8);
+    assert_string_equal(xfer.xd_targets->xt_objuuid, "abcdefgh12345678");
+
+    free(xfer.xd_targets->xt_objuuid);
+}
+
+/* the unlock fails with -ECOMM and is tried again */
+static void oms_dss_unlock_lost_connection(void **state)
+{
+    struct pho_xfer_desc xfer = PUT_XFER;
+    int rc;
+
+    (void)state;
+
+    will_return(pho_attrs_to_json, 0);
+    will_return(dss_lock, 0);
+    will_return(dss_object_create, -EINVAL);
+    will_return(dss_unlock, -ECOMM);
+    will_return(dss_unlock, 0);
+    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
+                        NULL, NULL);
     assert_int_equal(rc, -EINVAL);
+
+    /* -ENOLCK on the second try: the first one released the lock */
+    will_return(pho_attrs_to_json, 0);
+    will_return(dss_lock, 0);
+    will_return(dss_object_create, 0);
+    will_return(dss_unlock, -ECOMM);
+    will_return(dss_unlock, -ENOLCK);
+    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
+                        NULL, NULL);
+    assert_int_equal(rc, 0);
+    free(xfer.xd_targets->xt_objuuid);
+
+    /* the second try fails too: the lock is reported as not released */
+    will_return(pho_attrs_to_json, 0);
+    will_return(dss_lock, 0);
+    will_return(dss_object_create, 0);
+    will_return(dss_unlock, -ECOMM);
+    will_return(dss_unlock, -ECOMM);
+    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
+                        NULL, NULL);
+    assert_int_equal(rc, -ECOMM);
+    free(xfer.xd_targets->xt_objuuid);
 }
 
 static void oms_dss_unlock_failure(void **state)
@@ -488,10 +642,7 @@ static void oms_dss_unlock_failure(void **state)
 
     will_return(pho_attrs_to_json, 0);
     will_return(dss_lock, 0);
-    will_return(dss_object_insert, 0);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_OBJECT_GET(0, 1);
-    will_return(dss_copy_insert, 0);
+    will_return(dss_object_create, 0);
     will_return(dss_unlock, -ENOLCK);
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
@@ -509,14 +660,13 @@ static void oms_success_without_overwrite(void **state)
 
     will_return(pho_attrs_to_json, 0);
     will_return(dss_lock, 0);
-    will_return(dss_object_insert, 0);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_OBJECT_GET(0, 1);
-    will_return(dss_copy_insert, 0);
+    will_return(dss_object_create, 0);
     will_return(dss_unlock, 0);
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
     assert_int_equal(rc, 0);
+    assert_int_equal(xfer.xd_targets->xt_version, 1);
+    assert_int_equal(strlen(xfer.xd_targets->xt_objuuid), UUID_LEN - 1);
 
     free(xfer.xd_targets->xt_objuuid);
 }
@@ -532,14 +682,12 @@ static void oms_success_with_fake_overwrite(void **state)
     will_return(dss_lock, 0);
     will_return(dss_filter_build, 0);
     MOCK_DSS_OBJECT_GET(0, 0);
-    will_return(dss_object_insert, 0);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_OBJECT_GET(0, 1);
-    will_return(dss_copy_insert, 0);
+    will_return(dss_object_create, 0);
     will_return(dss_unlock, 0);
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
     assert_int_equal(rc, 0);
+    assert_int_equal(xfer.xd_targets->xt_version, 1);
 
     free(xfer.xd_targets->xt_objuuid);
 }
@@ -555,23 +703,32 @@ static void oms_success_with_overwrite(void **state)
     will_return(dss_lock, 0);
     will_return(dss_filter_build, 0);
     MOCK_DSS_OBJECT_GET(0, 1);
-    will_return(dss_move_object_to_deprecated, 0);
-    will_return(dss_object_insert, 0);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_OBJECT_GET(0, 1);
-    will_return(dss_copy_insert, 0);
+    will_return(dss_object_overwrite, 0);
     will_return(dss_unlock, 0);
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
     assert_int_equal(rc, 0);
+    assert_int_equal(xfer.xd_targets->xt_version, 8);
+    assert_string_equal(xfer.xd_targets->xt_objuuid, "abcdefgh12345678");
 
     free(xfer.xd_targets->xt_objuuid);
 }
 
 /** Tests for object_md_del */
+static struct pho_xfer_target DEL_XFER_TARGET = {
+    .xt_objid = "dummy-object",
+    .xt_objuuid = "abcdefgh12345678",
+    .xt_version = 7,
+};
+
+static const struct pho_xfer_desc DEL_XFER = {
+    .xd_ntargets = 1,
+    .xd_targets = &DEL_XFER_TARGET,
+};
+
 static void omd_dss_filter_build_for_get_failure(void **state)
 {
-    struct pho_xfer_desc xfer = PUT_XFER;
+    struct pho_xfer_desc xfer = DEL_XFER;
     int rc;
 
     (void)state;
@@ -581,15 +738,35 @@ static void omd_dss_filter_build_for_get_failure(void **state)
     assert_int_equal(rc, -ENOMEM);
 }
 
-static struct pho_xfer_target DEL_XFER_TARGET = {
-    .xt_objid = "dummy-object",
-    .xt_objuuid = "abcdefgh12345678",
-};
+/* a target whose metadata was not saved has nothing to roll back */
+static void omd_nothing_saved(void **state)
+{
+    struct pho_xfer_target target = { .xt_objid = "dummy-object" };
+    int rc;
 
-static const struct pho_xfer_desc DEL_XFER = {
-    .xd_ntargets = 1,
-    .xd_targets = &DEL_XFER_TARGET,
-};
+    (void)state;
+
+    rc = object_md_del(NULL, &target, NULL);
+    assert_int_equal(rc, 0);
+}
+
+/* the live version is not the one the put created: it is not rolled back */
+static void omd_other_live_version(void **state)
+{
+    struct pho_xfer_target target = DEL_XFER_TARGET;
+    int rc;
+
+    (void)state;
+
+    target.xt_version = 8;
+
+    will_return(dss_filter_build, 0);
+    will_return(dss_lock, 0);
+    MOCK_DSS_OBJECT_GET(0, 1);
+    will_return(dss_unlock, 0);
+    rc = object_md_del(NULL, &target, NULL);
+    assert_int_equal(rc, 0);
+}
 
 static void omd_dss_lock_failure(void **state)
 {
@@ -710,49 +887,76 @@ static void omd_dss_full_layout_get_failure(void **state)
     assert_int_equal(rc, -EEXIST);
 }
 
-static void omd_dss_object_delete_failure(void **state)
+/* mock every call object_md_del() makes before the rollback */
+#define MOCK_OMD_UNTIL_ROLLBACK(_prev_cnt)                                     \
+do {                                                                           \
+    will_return(dss_filter_build, 0);                                          \
+    will_return(dss_lock, 0);                                                  \
+    MOCK_DSS_OBJECT_GET(0, 1);                                                 \
+    will_return(dss_filter_build, 0);                                          \
+    MOCK_DSS_DEPRECATED_OBJECT_GET(0, _prev_cnt);                              \
+    will_return(dss_lazy_find_copy, 0);                                        \
+    will_return(dss_filter_build, 0);                                          \
+    MOCK_DSS_LAYOUT_GET(0, 0);                                                 \
+} while (0)
+
+static void omd_dss_object_rollback_failure(void **state)
 {
     struct pho_xfer_desc xfer = DEL_XFER;
     int rc;
 
     (void)state;
 
-    will_return(dss_filter_build, 0);
-    will_return(dss_lock, 0);
-    MOCK_DSS_OBJECT_GET(0, 1);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_DEPRECATED_OBJECT_GET(0, 1);
-    will_return(dss_lazy_find_copy, 0);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_LAYOUT_GET(0, 0);
-    will_return(dss_copy_delete, 0);
-    will_return(dss_object_delete, -EINVAL);
+    MOCK_OMD_UNTIL_ROLLBACK(1);
+    will_return(dss_object_rollback, -EINVAL);
     will_return(dss_unlock, 0);
     rc = object_md_del(NULL, xfer.xd_targets, NULL);
     assert_int_equal(rc, -EINVAL);
 }
 
-static void omd_dss_object_move_failure(void **state)
+/* lost connection, version still live: the rollback failed */
+static void omd_dss_object_rollback_lost_connection(void **state)
 {
     struct pho_xfer_desc xfer = DEL_XFER;
     int rc;
 
     (void)state;
 
+    MOCK_OMD_UNTIL_ROLLBACK(1);
+    will_return(dss_object_rollback, -ECOMM);
     will_return(dss_filter_build, 0);
-    will_return(dss_lock, 0);
     MOCK_DSS_OBJECT_GET(0, 1);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_DEPRECATED_OBJECT_GET(0, 1);
-    will_return(dss_lazy_find_copy, 0);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_LAYOUT_GET(0, 0);
-    will_return(dss_copy_delete, 0);
-    will_return(dss_object_delete, 0);
-    will_return(dss_move_deprecated_to_object, -ENOENT);
     will_return(dss_unlock, 0);
     rc = object_md_del(NULL, xfer.xd_targets, NULL);
-    assert_int_equal(rc, -ENOENT);
+    assert_int_equal(rc, -ECOMM);
+
+    /* the check fails twice: the rollback is reported as failed */
+    MOCK_OMD_UNTIL_ROLLBACK(1);
+    will_return(dss_object_rollback, -ECOMM);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(-ECOMM, 0);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(-ECOMM, 0);
+    will_return(dss_unlock, 0);
+    rc = object_md_del(NULL, xfer.xd_targets, NULL);
+    assert_int_equal(rc, -ECOMM);
+}
+
+/* lost reply after the COMMIT: the version is gone, the rollback succeeded */
+static void omd_dss_object_rollback_committed_reply_lost(void **state)
+{
+    struct pho_xfer_desc xfer = DEL_XFER;
+    int rc;
+
+    (void)state;
+
+    MOCK_OMD_UNTIL_ROLLBACK(1);
+    will_return(dss_object_rollback, -ECOMM);
+    will_return(dss_filter_build, 0);
+    MOCK_DSS_OBJECT_GET(0, 0);
+    will_return(dss_unlock, 0);
+    rc = object_md_del(NULL, xfer.xd_targets, NULL);
+    assert_int_equal(rc, 0);
 }
 
 static void omd_dss_unlock_failure(void **state)
@@ -762,16 +966,8 @@ static void omd_dss_unlock_failure(void **state)
 
     (void)state;
 
-    will_return(dss_filter_build, 0);
-    will_return(dss_lock, 0);
-    MOCK_DSS_OBJECT_GET(0, 1);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_DEPRECATED_OBJECT_GET(0, 0);
-    will_return(dss_lazy_find_copy, 0);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_LAYOUT_GET(0, 0);
-    will_return(dss_copy_delete, 0);
-    will_return(dss_object_delete, 0);
+    MOCK_OMD_UNTIL_ROLLBACK(0);
+    will_return(dss_object_rollback, 0);
     will_return(dss_unlock, -ENOLCK);
     rc = object_md_del(NULL, xfer.xd_targets, NULL);
     assert_int_equal(rc, -ENOLCK);
@@ -784,34 +980,21 @@ static void omd_success(void **state)
 
     (void)state;
 
-    will_return(dss_filter_build, 0);
-    will_return(dss_lock, 0);
-    MOCK_DSS_OBJECT_GET(0, 1);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_DEPRECATED_OBJECT_GET(0, 1);
-    will_return(dss_lazy_find_copy, 0);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_LAYOUT_GET(0, 0);
-    will_return(dss_copy_delete, 0);
-    will_return(dss_object_delete, 0);
-    will_return(dss_move_deprecated_to_object, 0);
+    /* an overwrite: the previous version is made live again */
+    MOCK_OMD_UNTIL_ROLLBACK(1);
+    will_return(dss_object_rollback, 0);
     will_return(dss_unlock, 0);
     rc = object_md_del(NULL, xfer.xd_targets, NULL);
     assert_int_equal(rc, 0);
+    assert_true(rollback_had_prev);
 
-    will_return(dss_filter_build, 0);
-    will_return(dss_lock, 0);
-    MOCK_DSS_OBJECT_GET(0, 1);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_DEPRECATED_OBJECT_GET(0, 0);
-    will_return(dss_lazy_find_copy, 0);
-    will_return(dss_filter_build, 0);
-    MOCK_DSS_LAYOUT_GET(0, 0);
-    will_return(dss_copy_delete, 0);
-    will_return(dss_object_delete, 0);
+    /* a first version: there is none to make live */
+    MOCK_OMD_UNTIL_ROLLBACK(0);
+    will_return(dss_object_rollback, 0);
     will_return(dss_unlock, 0);
     rc = object_md_del(NULL, xfer.xd_targets, NULL);
     assert_int_equal(rc, 0);
+    assert_false(rollback_had_prev);
 }
 
 int main(void)
@@ -819,18 +1002,22 @@ int main(void)
     const struct CMUnitTest object_md_test_cases[] = {
         cmocka_unit_test(oms_attrs_to_json_failure),
         cmocka_unit_test(oms_dss_lock_failure),
-        cmocka_unit_test(oms_dss_object_insert_failure_without_overwrite),
+        cmocka_unit_test(oms_dss_object_create_failure),
+        cmocka_unit_test(oms_dss_object_create_lost_connection),
+        cmocka_unit_test(oms_dss_object_create_committed_reply_lost),
         cmocka_unit_test(oms_dss_filter_build_failure_with_overwrite),
-        cmocka_unit_test(oms_dss_object_insert_failure_with_fake_overwrite),
-        cmocka_unit_test(oms_dss_object_move_failure_with_overwrite),
-        cmocka_unit_test(oms_dss_object_insert_failure_with_overwrite),
-        cmocka_unit_test(oms_dss_filter_build_failure),
-        cmocka_unit_test(oms_dss_object_get_failure),
+        cmocka_unit_test(oms_dss_object_create_failure_with_fake_overwrite),
+        cmocka_unit_test(oms_dss_object_overwrite_failure),
+        cmocka_unit_test(oms_dss_object_overwrite_lost_connection),
+        cmocka_unit_test(oms_dss_object_overwrite_committed_reply_lost),
+        cmocka_unit_test(oms_dss_unlock_lost_connection),
         cmocka_unit_test(oms_dss_unlock_failure),
         cmocka_unit_test(oms_success_without_overwrite),
         cmocka_unit_test(oms_success_with_fake_overwrite),
         cmocka_unit_test(oms_success_with_overwrite),
 
+        cmocka_unit_test(omd_nothing_saved),
+        cmocka_unit_test(omd_other_live_version),
         cmocka_unit_test(omd_dss_filter_build_for_get_failure),
         cmocka_unit_test(omd_dss_lock_failure),
         cmocka_unit_test(omd_dss_object_get_failure),
@@ -838,8 +1025,9 @@ int main(void)
         cmocka_unit_test(omd_dss_deprecated_object_get_failure),
         cmocka_unit_test(omd_dss_filter_build_for_layout_failure),
         cmocka_unit_test(omd_dss_full_layout_get_failure),
-        cmocka_unit_test(omd_dss_object_delete_failure),
-        cmocka_unit_test(omd_dss_object_move_failure),
+        cmocka_unit_test(omd_dss_object_rollback_failure),
+        cmocka_unit_test(omd_dss_object_rollback_lost_connection),
+        cmocka_unit_test(omd_dss_object_rollback_committed_reply_lost),
         cmocka_unit_test(omd_dss_unlock_failure),
         cmocka_unit_test(omd_success),
     };

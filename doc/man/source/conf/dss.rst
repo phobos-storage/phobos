@@ -27,6 +27,12 @@ documentation (https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-
 If the **connect_string** is not specified, Phobos defaults to the following
 **connect_string = dbname=phobos host=localhost**.
 
+A connection attempt, including the one that re-establishes a lost connection,
+is limited to 10 seconds, unless the string sets **connect_timeout** or the
+**PGCONNECT_TIMEOUT** environment variable is set. Without a limit, an
+unreachable database host holds each attempt for the system's TCP connect
+timeout, about two minutes on Linux.
+
 Example:
 
 .. code:: ini

@@ -596,6 +596,114 @@ DSS_FREE:
 }
 
 /**
+ * Release an object lock held by this process. After a lost connection, the
+ * release is tried once more, and -ENOLCK then means the first try succeeded.
+ */
+static int object_unlock(struct dss_handle *dss, struct object_info *obj)
+{
+    int rc = dss_unlock(dss, DSS_OBJECT, obj, 1, false);
+
+    if (rc == -ECOMM) {
+        rc = dss_unlock(dss, DSS_OBJECT, obj, 1, false);
+        if (rc == -ENOLCK)
+            rc = 0;
+    }
+
+    return rc;
+}
+
+/**
+ * Check whether the version of \p obj (oid, uuid and version) is the live
+ * one, to tell whether a request that failed with -ECOMM was committed. The
+ * check is tried twice on -ECOMM.
+ *
+ * @return 0 with \p live set, or a negative errno when the state is unknown
+ */
+static int object_version_is_live(struct dss_handle *dss,
+                                  const struct object_info *obj, bool *live)
+{
+    int attempt;
+    int rc = 0;
+
+    for (attempt = 0; attempt < 2; attempt++) {
+        struct object_info *found = NULL;
+        struct dss_filter filter;
+        int cnt = 0;
+
+        rc = dss_filter_build(&filter,
+                              "{\"$AND\": ["
+                              "  {\"DSS::OBJ::oid\": \"%s\"},"
+                              "  {\"DSS::OBJ::uuid\": \"%s\"},"
+                              "  {\"DSS::OBJ::version\": %d}"
+                              "]}", obj->oid, obj->uuid, obj->version);
+        if (rc)
+            return rc;
+
+        rc = dss_object_get(dss, &filter, &found, &cnt, NULL);
+        dss_filter_free(&filter);
+        if (rc == 0) {
+            *live = (cnt == 1);
+            dss_res_free(found, cnt);
+            return 0;
+        }
+        if (rc != -ECOMM)
+            break;
+    }
+
+    pho_error(rc, "Cannot tell whether objid:'%s' uuid:'%s' version %d was "
+              "committed", obj->oid, obj->uuid, obj->version);
+    return rc;
+}
+
+/**
+ * Record in \p xfer the version a request that failed with -ECOMM may still
+ * have committed, so that the cleanup of the failed put rolls it back if it
+ * is live: object_md_del() only rolls back this exact version.
+ */
+static void record_uncertain_version(struct pho_xfer_target *xfer,
+                                     const char *uuid, int version)
+{
+    pho_warn("Cannot tell whether objid:'%s' version %d was committed, the "
+             "cleanup of the put will roll it back if it was",
+             xfer->xt_objid, version);
+    xfer->xt_objuuid = xstrdup(uuid);
+    xfer->xt_version = version;
+}
+
+/**
+ * Create the first version of \p obj and its copy \p copy_name in one
+ * transaction. The uuid is generated here so that object_version_is_live()
+ * can check it after a lost reply. The caller frees obj->uuid.
+ */
+static int object_create(struct dss_handle *dss, struct object_info *obj,
+                         const char *copy_name)
+{
+    struct copy_info copy = {0};
+    bool live;
+    int rc;
+
+    obj->uuid = generate_uuid();
+    obj->version = 1;
+    gettimeofday(&obj->creation_time, NULL);
+
+    copy.object_uuid = obj->uuid;
+    copy.version = obj->version;
+    copy.copy_status = PHO_COPY_STATUS_INCOMPLETE;
+    copy.copy_name = copy_name;
+    copy.creation_time = obj->creation_time;
+
+    rc = dss_object_create(dss, obj, &copy);
+    if (rc == -ECOMM && object_version_is_live(dss, obj, &live) == 0 &&
+        live) {
+        pho_info("Creation of objid:'%s' committed, its reply was lost",
+                 obj->oid);
+        rc = 0;
+    }
+
+    return rc;
+}
+
+/**
  * Save this xfer oid and metadata (xd_attrs) into the DSS.
  */
 int object_md_save(struct dss_handle *dss, struct pho_xfer_target *xfer,
@@ -630,14 +738,17 @@ int object_md_save(struct dss_handle *dss, struct pho_xfer_target *xfer,
         pho_debug("Storing object objid:'%s' (transient) with attributes: %s",
                   xfer->xt_objid, md_repr->str);
 
-        rc = dss_object_insert(dss, &obj, 1, DSS_SET_INSERT);
+        rc = object_create(dss, &obj, copy_name);
+        if (rc == -ECOMM)
+            record_uncertain_version(xfer, obj.uuid, obj.version);
         if (rc)
-            LOG_GOTO(out_unlock, rc, "dss_object_insert failed for objid:'%s'",
+            LOG_GOTO(out_unlock, rc, "object_create failed for objid:'%s'",
                      obj.oid);
 
-        goto out_update;
+        goto out_created;
     } else {
         const char *save_obj_res_grouping;
+        bool live;
 
         rc = dss_filter_build(&filter, "{\"DSS::OBJ::oid\": \"%s\"}", obj.oid);
         if (rc)
@@ -661,19 +772,16 @@ int object_md_save(struct dss_handle *dss, struct pho_xfer_target *xfer,
                       "Will simply create the object",
                       obj.oid);
 
-            rc = dss_object_insert(dss, &obj, 1, DSS_SET_INSERT);
+            rc = object_create(dss, &obj, copy_name);
+            if (rc == -ECOMM)
+                record_uncertain_version(xfer, obj.uuid, obj.version);
             if (rc)
                 LOG_GOTO(out_unlock, rc,
-                         "dss_object_insert failed for objid:'%s'",
+                         "object_create failed for objid:'%s'",
                          xfer->xt_objid);
 
-            goto out_update;
+            goto out_created;
         }
-
-        rc = dss_move_object_to_deprecated(dss, obj_res, 1);
-        if (rc)
-            LOG_GOTO(out_res, rc, "object_move failed for objid:'%s'",
-                     xfer->xt_objid);
 
         save_obj_res_grouping = obj_res->grouping;
         obj_res->grouping = grouping;
@@ -698,44 +806,45 @@ int object_md_save(struct dss_handle *dss, struct pho_xfer_target *xfer,
          */
         gettimeofday(&obj_res->creation_time, NULL);
 
-        rc = dss_object_insert(dss, obj_res, 1, DSS_SET_FULL_INSERT);
+        copy.object_uuid = obj_res->uuid;
+        copy.version = obj_res->version;
+        copy.copy_status = PHO_COPY_STATUS_INCOMPLETE;
+        copy.copy_name = copy_name;
+        copy.creation_time = obj_res->creation_time;
+
+        /* Deprecate the current version and insert the new one with its
+         * copy, in one transaction
+         */
+        rc = dss_object_overwrite(dss, obj_res, &copy);
         obj_res->grouping = save_obj_res_grouping;
-        if (rc)
-            LOG_GOTO(out_res, rc, "object_insert failed for objid:'%s'",
+        if (rc == -ECOMM && object_version_is_live(dss, obj_res, &live) == 0 &&
+            live) {
+            /* The overwrite was committed, only its reply was lost */
+            pho_info("Overwrite of objid:'%s' committed, its reply was lost",
                      xfer->xt_objid);
+            rc = 0;
+        }
+        if (rc == -ECOMM)
+            record_uncertain_version(xfer, obj_res->uuid, obj_res->version);
+        if (rc)
+            LOG_GOTO(out_res, rc, "dss_object_overwrite failed for objid:'%s'",
+                     xfer->xt_objid);
+
+        xfer->xt_version = obj_res->version;
+        xfer->xt_objuuid = xstrdup(obj_res->uuid);
+        goto out_res;
     }
 
-out_update:
-    dss_res_free(obj_res, 1);
-
-    rc = dss_filter_build(&filter, "{\"DSS::OBJ::oid\": \"%s\"}",
-                          xfer->xt_objid);
-    if (rc)
-        LOG_GOTO(out_unlock, rc, "dss_filter_build failed");
-
-    rc = dss_object_get(dss, &filter, &obj_res, &obj_cnt, NULL);
-    dss_filter_free(&filter);
-    if (rc)
-        LOG_GOTO(out_unlock, rc, "Cannot fetch objid:'%s'", xfer->xt_objid);
-
-    copy.object_uuid = obj_res->uuid;
-    copy.version = obj_res->version;
-    copy.copy_status = PHO_COPY_STATUS_INCOMPLETE;
-    copy.copy_name = copy_name;
-    copy.creation_time = obj_res->creation_time;
-
-    rc = dss_copy_insert(dss, &copy, 1, DSS_SET_FULL_INSERT);
-    if (rc)
-        LOG_GOTO(out_res, rc, "Cannot insert copy");
-
-    xfer->xt_version = obj_res->version;
-    xfer->xt_objuuid = xstrdup(obj_res->uuid);
+out_created:
+    xfer->xt_version = obj.version;
+    xfer->xt_objuuid = xstrdup(obj.uuid);
+    goto out_unlock;
 
 out_res:
     dss_res_free(obj_res, 1);
 
 out_unlock:
-    rc2 = dss_unlock(dss, DSS_OBJECT, &obj, 1, false);
+    rc2 = object_unlock(dss, &obj);
     if (rc2) {
         rc = rc ? : rc2;
         pho_error(rc2,
@@ -744,6 +853,7 @@ out_unlock:
     }
 
 out_md:
+    free(obj.uuid);
     g_string_free(md_repr, true);
 
     return rc;
@@ -751,7 +861,9 @@ out_md:
 
 /**
  * Delete xfer metadata from the DSS by \a objid, making the oid free to be used
- * again (unless layout information still lay in the DSS).
+ * again (unless layout information still lay in the DSS). Only the version the
+ * put created (xt_objuuid and xt_version) is rolled back, and only while it is
+ * the live one: a target whose metadata was not saved has nothing to roll back.
  */
 int object_md_del(struct dss_handle *dss, struct pho_xfer_target *xfer,
                   const char *copy_name)
@@ -766,10 +878,17 @@ int object_md_del(struct dss_handle *dss, struct pho_xfer_target *xfer,
     int prev_cnt = 0;
     int obj_cnt = 0;
     int cnt = 0;
+    bool live;
     int rc2;
     int rc;
 
     ENTRY;
+
+    if (xfer->xt_objuuid == NULL) {
+        pho_debug("No metadata saved for objid:'%s', nothing to roll back",
+                  xfer->xt_objid);
+        return 0;
+    }
 
     /* Retrieve object to get uuid and version info */
     rc = dss_filter_build(&filter, "{\"DSS::OBJ::oid\": \"%s\"}",
@@ -793,6 +912,13 @@ int object_md_del(struct dss_handle *dss, struct pho_xfer_target *xfer,
     if (obj_cnt != 1)
         LOG_GOTO(out_res, rc = -EINVAL, "object '%s' does not exist",
                  xfer->xt_objid);
+
+    if (strcmp(obj->uuid, xfer->xt_objuuid) != 0 ||
+        obj->version != xfer->xt_version) {
+        pho_verb("The live version of objid:'%s' is not the one this put "
+                 "created, nothing to roll back", xfer->xt_objid);
+        goto out_res;
+    }
 
     /* Check if the performed operation was an overwrite PUT */
     rc = dss_filter_build(&filter,
@@ -848,22 +974,19 @@ int object_md_del(struct dss_handle *dss, struct pho_xfer_target *xfer,
     pho_verb("Rolling back obj oid:'%s', obj uuid:'%s' and obj version:'%d' "
              "from DSS", obj->oid, obj->uuid, obj->version);
 
-    rc = dss_copy_delete(dss, copy, 1);
-    if (rc)
-        LOG_GOTO(out_copy, rc, "dss_copy_delete failed for objid:'%s'",
+    /* Delete the copy and the version, and restore the previous version, in
+     * one transaction
+     */
+    rc = dss_object_rollback(dss, obj, copy, need_undelete ? prev_obj : NULL);
+    if (rc == -ECOMM && object_version_is_live(dss, obj, &live) == 0 &&
+        !live) {
+        pho_info("Rollback of objid:'%s' committed, its reply was lost",
                  xfer->xt_objid);
-
-    rc = dss_object_delete(dss, obj, 1);
-    if (rc)
-        LOG_GOTO(out_copy, rc, "dss_object_delete failed for objid:'%s'",
-                 xfer->xt_objid);
-
-    if (need_undelete) {
-        rc = dss_move_deprecated_to_object(dss, prev_obj, prev_cnt);
-        if (rc)
-            LOG_GOTO(out_copy, rc, "dss_object_move failed for uuid:'%s'",
-                     obj->uuid);
+        rc = 0;
     }
+    if (rc)
+        LOG_GOTO(out_copy, rc, "dss_object_rollback failed for objid:'%s'",
+                 xfer->xt_objid);
 
 out_copy:
     copy_info_free(copy);
@@ -875,7 +998,7 @@ out_res:
     dss_res_free(obj, obj_cnt);
 
 out_unlock:
-    rc2 = dss_unlock(dss, DSS_OBJECT, &lock_obj, 1, false);
+    rc2 = object_unlock(dss, &lock_obj);
     if (rc2) {
         rc = rc ? : rc2;
         pho_error(rc2,
@@ -1364,6 +1487,80 @@ static int store_end_delete_xfer(struct phobos_handle *pho,
     return rc;
 }
 
+/**
+ * Retry a layout insert that failed with -ECOMM, unless it was committed and
+ * only its reply was lost.
+ */
+static int layout_insert_retry(struct dss_handle *dss,
+                               struct layout_info *layout)
+{
+    struct layout_info *found = NULL;
+    struct dss_filter filter;
+    int cnt = 0;
+    int rc;
+
+    rc = dss_filter_build(&filter,
+                          "{\"$AND\": ["
+                          "  {\"DSS::LYT::object_uuid\": \"%s\"},"
+                          "  {\"DSS::LYT::version\": %d},"
+                          "  {\"DSS::LYT::copy_name\": \"%s\"}"
+                          "]}", layout->uuid, layout->version,
+                          layout->copy_name);
+    if (rc)
+        return -ECOMM;
+
+    rc = dss_layout_get(dss, &filter, &found, &cnt);
+    dss_filter_free(&filter);
+    if (rc)
+        return -ECOMM;
+    dss_res_free(found, cnt);
+
+    if (cnt == 0) {
+        /* -EEXIST means the first insert was committed after the check */
+        rc = dss_layout_insert(dss, layout, 1);
+        if (rc != -EEXIST)
+            return rc;
+    }
+
+    pho_info("Layout of object uuid:'%s' version %d committed, its reply was "
+             "lost", layout->uuid, layout->version);
+    return 0;
+}
+
+/**
+ * Set \p rc on target \p from and on every later target not already failed.
+ */
+/**
+ * Mark the extents of \p layout as orphan, for the garbage collector. An
+ * update of extents that were not inserted changes nothing, and the update is
+ * tried once more on -ECOMM, being idempotent.
+ */
+static void orphan_extents(struct dss_handle *dss, struct layout_info *layout)
+{
+    int rc;
+    int i;
+
+    for (i = 0; i < layout->ext_count; ++i)
+        layout->extents[i].state = PHO_EXT_ST_ORPHAN;
+
+    rc = dss_extent_update(dss, layout->extents, layout->extents,
+                           layout->ext_count);
+    if (rc == -ECOMM)
+        rc = dss_extent_update(dss, layout->extents, layout->extents,
+                               layout->ext_count);
+    if (rc)
+        pho_error(rc, "Error while updating extents to orphan");
+}
+
+static void fail_unsaved_targets(struct pho_xfer_desc *xfer, int from, int rc)
+{
+    int i;
+
+    for (i = from; i < xfer->xd_ntargets; i++)
+        if (xfer->xd_targets[i].xt_rc == 0)
+            xfer->xd_targets[i].xt_rc = rc;
+}
+
 static int store_end_encoder_xfer(struct phobos_handle *pho,
                                   struct pho_xfer_desc *xfer,
                                   struct pho_data_processor *encoder)
@@ -1381,27 +1578,28 @@ static int store_end_encoder_xfer(struct phobos_handle *pho,
         rc = dss_extent_insert(dss, encoder->dest_layout[i].extents,
                                encoder->dest_layout[i].ext_count,
                                DSS_SET_FULL_INSERT);
-        if (rc)
+        if (rc == -ECOMM)
+            /* The insert may have been committed, with only its reply lost */
+            orphan_extents(dss, &encoder->dest_layout[i]);
+        if (rc) {
+            fail_unsaved_targets(xfer, i, rc);
             LOG_RETURN(rc, "Error while saving extents for objid: '%s'",
                        xfer->xd_targets[i].xt_objid);
+        }
 
         encoder->dest_layout[i].uuid = xfer->xd_targets[i].xt_objuuid;
         encoder->dest_layout[i].version = xfer->xd_targets[i].xt_version;
 
         rc = dss_layout_insert(dss, &encoder->dest_layout[i], 1);
+        if (rc == -ECOMM)
+            rc = layout_insert_retry(dss, &encoder->dest_layout[i]);
         if (rc) {
             pho_error(rc, "Error while saving layout for objid: '%s'",
                       xfer->xd_targets[i].xt_objid);
 
-            for (int j = 0; j < encoder->dest_layout[i].ext_count; ++j)
-                encoder->dest_layout[i].extents[j].state = PHO_EXT_ST_ORPHAN;
+            orphan_extents(dss, &encoder->dest_layout[i]);
 
-            rc2 = dss_extent_update(dss, encoder->dest_layout[i].extents,
-                                    encoder->dest_layout[i].extents,
-                                    encoder->dest_layout[i].ext_count);
-            if (rc2)
-                pho_error(rc2, "Error while updating extents to orphan");
-
+            fail_unsaved_targets(xfer, i, rc);
             return rc;
         }
 
@@ -1414,8 +1612,14 @@ static int store_end_encoder_xfer(struct phobos_handle *pho,
 
         rc2 = dss_copy_update(dss, &copy, &copy, 1,
                               DSS_COPY_UPDATE_COPY_STATUS);
-        if (rc2)
+        /* Setting the status is idempotent, so retry it once on -ECOMM */
+        if (rc2 == -ECOMM)
+            rc2 = dss_copy_update(dss, &copy, &copy, 1,
+                                  DSS_COPY_UPDATE_COPY_STATUS);
+        if (rc2) {
+            fail_unsaved_targets(xfer, i, rc2);
             LOG_RETURN(rc2, "Error while updating copy status to complete");
+        }
     }
 
     return 0;
@@ -1604,7 +1808,9 @@ static void store_end_xfer(struct phobos_handle *pho, size_t xfer_idx, int rc)
     struct pho_data_processor *proc = &pho->processors[xfer_idx];
     struct dss_handle *dss = pho_context_get_dss_handle();
     struct pho_xfer_desc *xfer = &pho->xfers[xfer_idx];
+    bool targets_marked = false;
     bool update_partial_put;
+    bool save_failed = false;
     int i;
 
     /* Don't end an encoder twice */
@@ -1630,18 +1836,30 @@ static void store_end_xfer(struct phobos_handle *pho, size_t xfer_idx, int rc)
     /* Once the encoder is done and successful, save the layout and metadata */
     if (proc->dest_layout && is_rebuilder(proc))
         rc = store_end_rebuilder_xfer(pho, xfer, proc);
-    else if (proc->dest_layout && (is_encoder(proc) || is_copier(proc)))
+    else if (proc->dest_layout && (is_encoder(proc) || is_copier(proc))) {
         rc = store_end_encoder_xfer(pho, xfer, proc);
-    else if (xfer->xd_op == PHO_XFER_OP_GET)
+        /* It marks the targets it did not save */
+        targets_marked = true;
+    } else if (xfer->xd_op == PHO_XFER_OP_GET)
         rc = store_end_decoder_xfer(pho, xfer, proc);
     else if (xfer->xd_op == PHO_XFER_OP_DEL &&
              xfer->xd_flags & (PHO_XFER_OBJ_HARD_DEL | PHO_XFER_COPY_HARD_DEL))
         rc = store_end_delete_xfer(pho, xfer, proc);
 
+    save_failed = (rc != 0);
+
 cont:
     /* Only overwrite xd_rc if it was 0 */
     if (xfer->xd_rc == 0 && rc != 0)
         xfer->xd_rc = rc;
+
+    /* Mark the targets not already failed, so that the cleanup below rolls
+     * them back. A partial put whose save succeeded keeps its own results.
+     */
+    if (xfer->xd_rc && !targets_marked && (save_failed || !update_partial_put))
+        for (i = 0; i < xfer->xd_ntargets; i++)
+            if (xfer->xd_targets[i].xt_rc == 0)
+                xfer->xd_targets[i].xt_rc = xfer->xd_rc;
 
     for (i = 0; i < xfer->xd_ntargets; i++)
         pho_info("%s operation for %s:'%s' %s",
@@ -1984,18 +2202,21 @@ static int store_perform_xfers(struct phobos_handle *pho)
                                      xfer->xd_params.put.copy_name);
                 if (rc2) {
                     pho_error(rc2, "Error while saving metadata for objid:'%s'",
-                              xfer->xd_targets[i].xt_objid);
+                              xfer->xd_targets[j].xt_objid);
                     rc = rc ? : rc2;
                     break;
                 }
             }
 
+            /* Before ending a failed xfer, so that its cleanup rolls back
+             * the targets already saved
+             */
+            pho->md_created[i] = true;
+
             if (rc && !pho->processors[i].done) {
                 store_end_xfer(pho, i, rc);
                 break;
             }
-
-            pho->md_created[i] = true;
             break;
         case PHO_XFER_OP_COPY:
             for (j = 0; j < xfer->xd_ntargets; j++) {
