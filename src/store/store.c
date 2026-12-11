@@ -2184,18 +2184,21 @@ static int store_perform_xfers(struct phobos_handle *pho)
                                      xfer->xd_params.put.copy_name);
                 if (rc2) {
                     pho_error(rc2, "Error while saving metadata for objid:'%s'",
-                              xfer->xd_targets[i].xt_objid);
+                              xfer->xd_targets[j].xt_objid);
                     rc = rc ? : rc2;
                     break;
                 }
             }
 
+            /* Before ending a failed xfer, so that its cleanup rolls back
+             * the targets already saved
+             */
+            pho->md_created[i] = true;
+
             if (rc && !pho->processors[i].done) {
                 store_end_xfer(pho, i, rc);
                 break;
             }
-
-            pho->md_created[i] = true;
             break;
         case PHO_XFER_OP_COPY:
             for (j = 0; j < xfer->xd_ntargets; j++) {
