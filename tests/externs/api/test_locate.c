@@ -511,7 +511,13 @@ static int pgl_setup(void **state)
 static void assert_get_hostname(struct pho_xfer_desc xfer,
                                 const char *hostname, int expected)
 {
-    int rc = phobos_get(&xfer, 1, NULL, NULL);
+    int rc;
+
+    /* Each get writes from the current offset: start from an empty file */
+    assert_return_code(ftruncate(xfer.xd_targets->xt_fd, 0), errno);
+    assert_return_code(lseek(xfer.xd_targets->xt_fd, 0, SEEK_SET), errno);
+
+    rc = phobos_get(&xfer, 1, NULL, NULL);
 
     assert_int_equal(rc, expected);
     if (expected)
@@ -548,18 +554,25 @@ static void pgl(void **state)
     struct phobos_locate_state *pl_state = (struct phobos_locate_state *)*state;
     struct object_info *obj = pl_state->objs;
     struct pho_xfer_target target = {0};
+    char temp_path[] = "/tmp/test_locate_pglXXXXXX";
     struct pho_xfer_desc xfer = { 0 };
     struct media_info *medium;
     const char *myself = NULL;
     int cnt;
+    int fd;
 
     /* Setup hostnames */
     myself = get_hostname();
     assert_non_null(myself);
 
+    /* Get the object into a temporary file, never into the source file */
+    fd = mkstemp(temp_path);
+    assert_return_code(fd, errno);
+    close(fd);
+
     /* Open xfer descriptor */
     xfer.xd_targets = &target;
-    xfer_desc_open_path(&xfer, "/etc/hosts", PHO_XFER_OP_GET,
+    xfer_desc_open_path(&xfer, temp_path, PHO_XFER_OP_GET,
                         PHO_XFER_OBJ_REPLACE | PHO_XFER_OBJ_BEST_HOST);
 
     /* Check we can get file when it is locked on local node */
@@ -585,6 +598,7 @@ static void pgl(void **state)
 
     /* Close xfer descriptor */
     xfer_close_fd(xfer.xd_targets);
+    unlink(temp_path);
 }
 
 #define NB_ARGS 1
