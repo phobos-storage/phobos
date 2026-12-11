@@ -1364,6 +1364,18 @@ static int store_end_delete_xfer(struct phobos_handle *pho,
     return rc;
 }
 
+/**
+ * Set \p rc on target \p from and on every later target not already failed.
+ */
+static void fail_unsaved_targets(struct pho_xfer_desc *xfer, int from, int rc)
+{
+    int i;
+
+    for (i = from; i < xfer->xd_ntargets; i++)
+        if (xfer->xd_targets[i].xt_rc == 0)
+            xfer->xd_targets[i].xt_rc = rc;
+}
+
 static int store_end_encoder_xfer(struct phobos_handle *pho,
                                   struct pho_xfer_desc *xfer,
                                   struct pho_data_processor *encoder)
@@ -1381,9 +1393,11 @@ static int store_end_encoder_xfer(struct phobos_handle *pho,
         rc = dss_extent_insert(dss, encoder->dest_layout[i].extents,
                                encoder->dest_layout[i].ext_count,
                                DSS_SET_FULL_INSERT);
-        if (rc)
+        if (rc) {
+            fail_unsaved_targets(xfer, i, rc);
             LOG_RETURN(rc, "Error while saving extents for objid: '%s'",
                        xfer->xd_targets[i].xt_objid);
+        }
 
         encoder->dest_layout[i].uuid = xfer->xd_targets[i].xt_objuuid;
         encoder->dest_layout[i].version = xfer->xd_targets[i].xt_version;
@@ -1402,6 +1416,7 @@ static int store_end_encoder_xfer(struct phobos_handle *pho,
             if (rc2)
                 pho_error(rc2, "Error while updating extents to orphan");
 
+            fail_unsaved_targets(xfer, i, rc);
             return rc;
         }
 
@@ -1414,8 +1429,10 @@ static int store_end_encoder_xfer(struct phobos_handle *pho,
 
         rc2 = dss_copy_update(dss, &copy, &copy, 1,
                               DSS_COPY_UPDATE_COPY_STATUS);
-        if (rc2)
+        if (rc2) {
+            fail_unsaved_targets(xfer, i, rc2);
             LOG_RETURN(rc2, "Error while updating copy status to complete");
+        }
     }
 
     return 0;
@@ -1604,7 +1621,9 @@ static void store_end_xfer(struct phobos_handle *pho, size_t xfer_idx, int rc)
     struct pho_data_processor *proc = &pho->processors[xfer_idx];
     struct dss_handle *dss = pho_context_get_dss_handle();
     struct pho_xfer_desc *xfer = &pho->xfers[xfer_idx];
+    bool targets_marked = false;
     bool update_partial_put;
+    bool save_failed = false;
     int i;
 
     /* Don't end an encoder twice */
@@ -1630,18 +1649,30 @@ static void store_end_xfer(struct phobos_handle *pho, size_t xfer_idx, int rc)
     /* Once the encoder is done and successful, save the layout and metadata */
     if (proc->dest_layout && is_rebuilder(proc))
         rc = store_end_rebuilder_xfer(pho, xfer, proc);
-    else if (proc->dest_layout && (is_encoder(proc) || is_copier(proc)))
+    else if (proc->dest_layout && (is_encoder(proc) || is_copier(proc))) {
         rc = store_end_encoder_xfer(pho, xfer, proc);
-    else if (xfer->xd_op == PHO_XFER_OP_GET)
+        /* It marks the targets it did not save */
+        targets_marked = true;
+    } else if (xfer->xd_op == PHO_XFER_OP_GET)
         rc = store_end_decoder_xfer(pho, xfer, proc);
     else if (xfer->xd_op == PHO_XFER_OP_DEL &&
              xfer->xd_flags & (PHO_XFER_OBJ_HARD_DEL | PHO_XFER_COPY_HARD_DEL))
         rc = store_end_delete_xfer(pho, xfer, proc);
 
+    save_failed = (rc != 0);
+
 cont:
     /* Only overwrite xd_rc if it was 0 */
     if (xfer->xd_rc == 0 && rc != 0)
         xfer->xd_rc = rc;
+
+    /* Mark the targets not already failed, so that the cleanup below rolls
+     * them back. A partial put whose save succeeded keeps its own results.
+     */
+    if (xfer->xd_rc && !targets_marked && (save_failed || !update_partial_put))
+        for (i = 0; i < xfer->xd_ntargets; i++)
+            if (xfer->xd_targets[i].xt_rc == 0)
+                xfer->xd_targets[i].xt_rc = xfer->xd_rc;
 
     for (i = 0; i < xfer->xd_ntargets; i++)
         pho_info("%s operation for %s:'%s' %s",
