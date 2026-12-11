@@ -596,6 +596,82 @@ DSS_FREE:
 }
 
 /**
+ * Check whether the version of \p obj (oid, uuid and version) is the live
+ * one, to tell whether a request that failed with -ECOMM was committed. The
+ * check is tried twice on -ECOMM.
+ *
+ * @return 0 with \p live set, or a negative errno when the state is unknown
+ */
+static int object_version_is_live(struct dss_handle *dss,
+                                  const struct object_info *obj, bool *live)
+{
+    int attempt;
+    int rc = 0;
+
+    for (attempt = 0; attempt < 2; attempt++) {
+        struct object_info *found = NULL;
+        struct dss_filter filter;
+        int cnt = 0;
+
+        rc = dss_filter_build(&filter,
+                              "{\"$AND\": ["
+                              "  {\"DSS::OBJ::oid\": \"%s\"},"
+                              "  {\"DSS::OBJ::uuid\": \"%s\"},"
+                              "  {\"DSS::OBJ::version\": %d}"
+                              "]}", obj->oid, obj->uuid, obj->version);
+        if (rc)
+            return rc;
+
+        rc = dss_object_get(dss, &filter, &found, &cnt, NULL);
+        dss_filter_free(&filter);
+        if (rc == 0) {
+            *live = (cnt == 1);
+            dss_res_free(found, cnt);
+            return 0;
+        }
+        if (rc != -ECOMM)
+            break;
+    }
+
+    pho_error(rc, "Cannot tell whether objid:'%s' uuid:'%s' version %d was "
+              "committed", obj->oid, obj->uuid, obj->version);
+    return rc;
+}
+
+/**
+ * Create the first version of \p obj and its copy \p copy_name in one
+ * transaction. The uuid is generated here so that object_version_is_live()
+ * can check it after a lost reply. The caller frees obj->uuid.
+ */
+static int object_create(struct dss_handle *dss, struct object_info *obj,
+                         const char *copy_name)
+{
+    struct copy_info copy = {0};
+    bool live;
+    int rc;
+
+    obj->uuid = generate_uuid();
+    obj->version = 1;
+    gettimeofday(&obj->creation_time, NULL);
+
+    copy.object_uuid = obj->uuid;
+    copy.version = obj->version;
+    copy.copy_status = PHO_COPY_STATUS_INCOMPLETE;
+    copy.copy_name = copy_name;
+    copy.creation_time = obj->creation_time;
+
+    rc = dss_object_create(dss, obj, &copy);
+    if (rc == -ECOMM && object_version_is_live(dss, obj, &live) == 0 &&
+        live) {
+        pho_info("Creation of objid:'%s' committed, its reply was lost",
+                 obj->oid);
+        rc = 0;
+    }
+
+    return rc;
+}
+
+/**
  * Save this xfer oid and metadata (xd_attrs) into the DSS.
  */
 int object_md_save(struct dss_handle *dss, struct pho_xfer_target *xfer,
@@ -630,14 +706,15 @@ int object_md_save(struct dss_handle *dss, struct pho_xfer_target *xfer,
         pho_debug("Storing object objid:'%s' (transient) with attributes: %s",
                   xfer->xt_objid, md_repr->str);
 
-        rc = dss_object_insert(dss, &obj, 1, DSS_SET_INSERT);
+        rc = object_create(dss, &obj, copy_name);
         if (rc)
-            LOG_GOTO(out_unlock, rc, "dss_object_insert failed for objid:'%s'",
+            LOG_GOTO(out_unlock, rc, "object_create failed for objid:'%s'",
                      obj.oid);
 
-        goto out_update;
+        goto out_created;
     } else {
         const char *save_obj_res_grouping;
+        bool live;
 
         rc = dss_filter_build(&filter, "{\"DSS::OBJ::oid\": \"%s\"}", obj.oid);
         if (rc)
@@ -661,19 +738,14 @@ int object_md_save(struct dss_handle *dss, struct pho_xfer_target *xfer,
                       "Will simply create the object",
                       obj.oid);
 
-            rc = dss_object_insert(dss, &obj, 1, DSS_SET_INSERT);
+            rc = object_create(dss, &obj, copy_name);
             if (rc)
                 LOG_GOTO(out_unlock, rc,
-                         "dss_object_insert failed for objid:'%s'",
+                         "object_create failed for objid:'%s'",
                          xfer->xt_objid);
 
-            goto out_update;
+            goto out_created;
         }
-
-        rc = dss_move_object_to_deprecated(dss, obj_res, 1);
-        if (rc)
-            LOG_GOTO(out_res, rc, "object_move failed for objid:'%s'",
-                     xfer->xt_objid);
 
         save_obj_res_grouping = obj_res->grouping;
         obj_res->grouping = grouping;
@@ -698,38 +770,37 @@ int object_md_save(struct dss_handle *dss, struct pho_xfer_target *xfer,
          */
         gettimeofday(&obj_res->creation_time, NULL);
 
-        rc = dss_object_insert(dss, obj_res, 1, DSS_SET_FULL_INSERT);
+        copy.object_uuid = obj_res->uuid;
+        copy.version = obj_res->version;
+        copy.copy_status = PHO_COPY_STATUS_INCOMPLETE;
+        copy.copy_name = copy_name;
+        copy.creation_time = obj_res->creation_time;
+
+        /* Deprecate the current version and insert the new one with its
+         * copy, in one transaction
+         */
+        rc = dss_object_overwrite(dss, obj_res, &copy);
         obj_res->grouping = save_obj_res_grouping;
-        if (rc)
-            LOG_GOTO(out_res, rc, "object_insert failed for objid:'%s'",
+        if (rc == -ECOMM && object_version_is_live(dss, obj_res, &live) == 0 &&
+            live) {
+            /* The overwrite was committed, only its reply was lost */
+            pho_info("Overwrite of objid:'%s' committed, its reply was lost",
                      xfer->xt_objid);
+            rc = 0;
+        }
+        if (rc)
+            LOG_GOTO(out_res, rc, "dss_object_overwrite failed for objid:'%s'",
+                     xfer->xt_objid);
+
+        xfer->xt_version = obj_res->version;
+        xfer->xt_objuuid = xstrdup(obj_res->uuid);
+        goto out_res;
     }
 
-out_update:
-    dss_res_free(obj_res, 1);
-
-    rc = dss_filter_build(&filter, "{\"DSS::OBJ::oid\": \"%s\"}",
-                          xfer->xt_objid);
-    if (rc)
-        LOG_GOTO(out_unlock, rc, "dss_filter_build failed");
-
-    rc = dss_object_get(dss, &filter, &obj_res, &obj_cnt, NULL);
-    dss_filter_free(&filter);
-    if (rc)
-        LOG_GOTO(out_unlock, rc, "Cannot fetch objid:'%s'", xfer->xt_objid);
-
-    copy.object_uuid = obj_res->uuid;
-    copy.version = obj_res->version;
-    copy.copy_status = PHO_COPY_STATUS_INCOMPLETE;
-    copy.copy_name = copy_name;
-    copy.creation_time = obj_res->creation_time;
-
-    rc = dss_copy_insert(dss, &copy, 1, DSS_SET_FULL_INSERT);
-    if (rc)
-        LOG_GOTO(out_res, rc, "Cannot insert copy");
-
-    xfer->xt_version = obj_res->version;
-    xfer->xt_objuuid = xstrdup(obj_res->uuid);
+out_created:
+    xfer->xt_version = obj.version;
+    xfer->xt_objuuid = xstrdup(obj.uuid);
+    goto out_unlock;
 
 out_res:
     dss_res_free(obj_res, 1);
@@ -744,6 +815,7 @@ out_unlock:
     }
 
 out_md:
+    free(obj.uuid);
     g_string_free(md_repr, true);
 
     return rc;
