@@ -77,6 +77,22 @@ static const char *request_error(PGconn *conn, const PGresult *res)
     return msg ? : PQerrorMessage(conn);
 }
 
+/**
+ * Try once to re-establish a lost connection. The PGconn is reset in place,
+ * so every user of the handle gets the new session.
+ */
+static void reconnect(PGconn *conn)
+{
+    if (PQstatus(conn) != CONNECTION_BAD)
+        return;
+
+    PQreset(conn);
+    if (PQstatus(conn) == CONNECTION_OK)
+        pho_info("Connection to the DSS re-established");
+    else
+        pho_warn("Connection to the DSS still down: %s", PQerrorMessage(conn));
+}
+
 int execute(PGconn *conn, const char *request, PGresult **res,
             ExecStatusType tested)
 {
@@ -88,6 +104,10 @@ int execute(PGconn *conn, const char *request, PGresult **res,
     pho_debug("Executing request: '%s'", request);
 
     while (true) {
+        /* Transaction state before the request. PQTRANS_UNKNOWN means
+         * there is no session, so a replay cannot lose anything.
+         */
+        PGTransactionStatusType txn = PQtransactionStatus(conn);
         ExecStatusType status;
         int remaining = delay;
 
@@ -125,6 +145,20 @@ int execute(PGconn *conn, const char *request, PGresult **res,
         if (rc != -ECOMM)
             LOG_RETURN(rc, "Request failed: %s", request_error(conn, *res));
 
+        if (PQstatus(conn) == CONNECTION_BAD) {
+            pho_error(rc, "Connection to the DSS lost: %s",
+                      request_error(conn, *res));
+            /* Reconnect even without retry budget, for the next request */
+            reconnect(conn);
+        }
+
+        /* A transaction opened by a previous request is lost or aborted:
+         * the caller must fail the whole operation, not replay this request
+         */
+        if (txn == PQTRANS_INTRANS || txn == PQTRANS_INERROR)
+            LOG_RETURN(rc, "Request failed inside a transaction: %s",
+                       request_error(conn, *res));
+
         if (max_budget <= 0)
             LOG_RETURN(rc, "Request failed: %s", request_error(conn, *res));
 
@@ -137,6 +171,11 @@ int execute(PGconn *conn, const char *request, PGresult **res,
         PQclear(*res);
         *res = NULL;
         elapsed += delay;
+
+        /* End the transaction this request opened before replaying it */
+        if (PQstatus(conn) == CONNECTION_OK &&
+            PQtransactionStatus(conn) != PQTRANS_IDLE)
+            PQclear(PQexec(conn, "ROLLBACK;"));
 
         remaining = delay;
         while (remaining > 0)
