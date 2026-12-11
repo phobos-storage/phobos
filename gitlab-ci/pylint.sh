@@ -14,7 +14,7 @@ cmd git fetch --quiet origin $CI_MERGE_REQUEST_TARGET_BRANCH_NAME
 src="origin/$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"
 tgt="origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
 
-to_check=$(git --no-pager diff --name-only --diff-filter=d $tgt $src |
+to_check=$(git --no-pager diff --name-only --diff-filter=d $src $tgt |
             grep "\.py$" | tr '\n' ' ')
 
 if [[ -z "$to_check" ]] ; then
@@ -25,7 +25,8 @@ fi
 cmd export PYTHONPATH=src/cli
 
 set -o pipefail
-cmd python3 -m pylint \
+set -x
+pylint-3 \
  --msg-template="{path}:{line}: [{msg_id}, {symbol}, {obj}] {msg}" \
  --good-names=dss,cluster,i,j,k,ex,Run,_,rc,v,fd \
  --disable=locally-disabled,fixme $to_check

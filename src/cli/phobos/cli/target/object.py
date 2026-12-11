@@ -57,7 +57,7 @@ class ObjectListOptHandler(ListOptHandler):
                            lib_option=False, status_option=False)
         add_object_arguments(parser)
         parser.add_argument('-m', '--metadata', type=lambda t: t.split(','),
-                            help="filter items containing every given "
+                            help="filter items blob containing every given "
                                  "metadata, comma-separated "
                                  "'key=value' parameters")
         parser.add_argument('-p', '--pattern', action='store_true',
