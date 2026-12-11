@@ -66,6 +66,17 @@ static const struct sqlerr_map_item sqlerr_map[] = {
     {"", -ECOMM}
 };
 
+/**
+ * Return the error message of a failed request: the server message if there
+ * is one, the libpq message otherwise.
+ */
+static const char *request_error(PGconn *conn, const PGresult *res)
+{
+    const char *msg = PQresultErrorField(res, PG_DIAG_MESSAGE_PRIMARY);
+
+    return msg ? : PQerrorMessage(conn);
+}
+
 int execute(PGconn *conn, const char *request, PGresult **res,
             ExecStatusType tested)
 {
@@ -77,13 +88,34 @@ int execute(PGconn *conn, const char *request, PGresult **res,
     pho_debug("Executing request: '%s'", request);
 
     while (true) {
+        ExecStatusType status;
         int remaining = delay;
 
         *res = PQexec(conn, request);
-        if (PQresultStatus(*res) == tested)
+        status = PQresultStatus(*res);
+        if (status == tested)
             return 0;
 
         rc = psql_state2errno(*res);
+
+        /* Only the server sets a SQLSTATE, so an error raised by libpq
+         * itself also maps to 0: a request that could not be sent (NULL
+         * result), a connection lost during the request, or a reply libpq
+         * could not parse.
+         */
+        if (rc == 0 && (*res == NULL || status == PGRES_FATAL_ERROR ||
+                        status == PGRES_BAD_RESPONSE ||
+                        PQstatus(conn) == CONNECTION_BAD))
+            rc = -ECOMM;
+
+        if (rc == 0) {
+            /* The request completed with another status than expected,
+             * e.g. rows from a statement expected to return none
+             */
+            pho_warn("Request returned %s, %s was expected",
+                     PQresStatus(status), PQresStatus(tested));
+            return 0;
+        }
 
         /* Only retry transient errors (mapped to -ECOMM by the catch-all
          * in psql_state2errno: connection loss, serialization failure,
@@ -91,17 +123,14 @@ int execute(PGconn *conn, const char *request, PGresult **res,
          * unique constraint, -EINVAL, -ENOLCK) cannot succeed on retry.
          */
         if (rc != -ECOMM)
-            LOG_RETURN(rc, "Request failed: %s",
-                       PQresultErrorField(*res, PG_DIAG_MESSAGE_PRIMARY));
+            LOG_RETURN(rc, "Request failed: %s", request_error(conn, *res));
 
         if (max_budget <= 0)
-            LOG_RETURN(rc, "Request failed: %s",
-                       PQresultErrorField(*res, PG_DIAG_MESSAGE_PRIMARY));
+            LOG_RETURN(rc, "Request failed: %s", request_error(conn, *res));
 
         if (elapsed + delay > max_budget)
             LOG_RETURN(rc, "Request failed after %d s of retry: %s",
-                       elapsed,
-                       PQresultErrorField(*res, PG_DIAG_MESSAGE_PRIMARY));
+                       elapsed, request_error(conn, *res));
 
         pho_warn("Request failed (rc=%d), retrying in %d s", rc, delay);
 
