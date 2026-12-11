@@ -186,7 +186,7 @@ function no_synced_time_and_log_on_error()
         error "synced_ctime_file must not be created on error"
     fi
 
-    if [! -f "${PHOBOS_HSM_SOURCE_SYNC_error_log_path}" ]; then
+    if [ ! -f "${PHOBOS_HSM_SOURCE_SYNC_error_log_path}" ]; then
         error "error log file must be created on error"
     fi
 

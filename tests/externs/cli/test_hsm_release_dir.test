@@ -508,8 +508,8 @@ function log_on_error()
     export PHOBOS_HSM_COPY_TO_RELEASE_COPY_SYNCED_release_delay_second="0"
     export PHOBOS_HSM_COPY_TO_RELEASE_COPY_SYNCED_dir_release_higher_threshold="1"
     export PHOBOS_HSM_COPY_TO_RELEASE_COPY_SYNCED_dir_release_lower_threshold="0"
-    $valg_phobos_hsm_release_dir -d source sync || true
-    if [! -f "${PHOBOS_HSM_COPY_TO_RELEASE_COPY_SYNCED_error_log_path}" ]; then
+    $valg_phobos_hsm_release_dir -d copy_to_release copy_synced || true
+    if [ ! -f "${PHOBOS_HSM_COPY_TO_RELEASE_COPY_SYNCED_error_log_path}" ]; then
         error "error log file must be created on error"
     fi
 }
