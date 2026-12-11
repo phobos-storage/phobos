@@ -10,11 +10,26 @@ if [ "$WITH_QUADSTORVTL" = "true" ] &&
     sh ci/setup_quadstor.sh
 fi
 
-if [ "$1" = "--enable-rados" ] &&
-   [ $(test ! -f /etc/ceph/ceph.conf && echo "nop") ]; then
-    echo "Setup Ceph VMs"
-    sh ci/setup_ceph.sh
-fi
+for opt in "$@"; do
+    case "$opt" in
+        --enable-rados)
+            if [ $(test ! -f /etc/ceph/ceph.conf && echo "nop") ]; then
+                echo "Setup Ceph VMs"
+                sh ci/setup_ceph.sh
+            fi
+            ;;
+        --setup)
+            echo "Setup RPM"
+            sh ci/install-ci.sh $@
+            exit 0
+            ;;
+        --install)
+            echo "Setup RPM"
+            sh ci/install-ci.sh $@
+            exit 0
+            ;;
+    esac
+done
 
 trap "rm -f /tmp/phobos_test.lock" EXIT
 
@@ -26,18 +41,8 @@ cp ./gitlab-ci/pg_hba.conf /var/lib/pgsql/data/pg_hba.conf
 systemctl start postgresql
 systemctl status postgresql
 
-# Setup phobos RPM
-if [ "$1" = "setup" ] || [ "$1" = "install" ]; then
-    echo "Setup RPM"
-    sh ci/install-ci.sh $2
-# Tests
-elif [ "$1" = "--check-valgrind" ]; then
-    echo "Run valgrind tests"
-    sh ci/run-ci.sh --check-valgrind $2
-else
-    echo "Run tests"
-    sh ci/run-ci.sh $1
-fi
+echo "Run tests"
+sh ci/run-ci.sh $@
 
 # Will be used later for coredump retrieval
 #if [ "$?" != "0" ]; then

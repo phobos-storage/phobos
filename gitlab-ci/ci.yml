@@ -22,6 +22,10 @@ RHEL-8 Tests:
     stage: ci
     image: "gitlab-ocean3.8"
     extends: [.ci-common]
+    parallel:
+        matrix:
+            - TEST_SUITE: ["--api", "--cli", "--interns", "--prod", "--python",
+                           "--rpm"]
     variables:
         CI_CCC_WITH_DOCKER: "false"
         CI_CCC_WITH_VM: "true"
@@ -29,12 +33,15 @@ RHEL-8 Tests:
     before_script:
         - ./gitlab-ci/install-dependencies.sh
     script:
-        - ./gitlab-ci/phobos-ci.sh
+        - ./gitlab-ci/phobos-ci.sh $TEST_SUITE
 
 Valgrind Tests:
     stage: ci
     image: "gitlab-ocean3.8"
     extends: [.ci-common]
+    parallel:
+        matrix:
+            - TEST_SUITE: ["--api", "--cli", "--interns"]
     variables:
         CI_CCC_WITH_DOCKER: "false"
         CI_CCC_WITH_VM: "true"
@@ -42,7 +49,7 @@ Valgrind Tests:
     before_script:
         - ./gitlab-ci/install-dependencies.sh
     script:
-        - ./gitlab-ci/phobos-ci.sh --check-valgrind
+        - ./gitlab-ci/phobos-ci.sh $TEST_SUITE --check-valgrind
 
 # Single-VM phobos + lustre HSM acceptance tests; the phobos.conf used by
 # the flow defaults to the tape family, so the quadstor VTL is needed too
