@@ -838,6 +838,7 @@ int object_md_del(struct dss_handle *dss, struct pho_xfer_target *xfer,
     int prev_cnt = 0;
     int obj_cnt = 0;
     int cnt = 0;
+    bool live;
     int rc2;
     int rc;
 
@@ -920,22 +921,19 @@ int object_md_del(struct dss_handle *dss, struct pho_xfer_target *xfer,
     pho_verb("Rolling back obj oid:'%s', obj uuid:'%s' and obj version:'%d' "
              "from DSS", obj->oid, obj->uuid, obj->version);
 
-    rc = dss_copy_delete(dss, copy, 1);
-    if (rc)
-        LOG_GOTO(out_copy, rc, "dss_copy_delete failed for objid:'%s'",
+    /* Delete the copy and the version, and restore the previous version, in
+     * one transaction
+     */
+    rc = dss_object_rollback(dss, obj, copy, need_undelete ? prev_obj : NULL);
+    if (rc == -ECOMM && object_version_is_live(dss, obj, &live) == 0 &&
+        !live) {
+        pho_info("Rollback of objid:'%s' committed, its reply was lost",
                  xfer->xt_objid);
-
-    rc = dss_object_delete(dss, obj, 1);
-    if (rc)
-        LOG_GOTO(out_copy, rc, "dss_object_delete failed for objid:'%s'",
-                 xfer->xt_objid);
-
-    if (need_undelete) {
-        rc = dss_move_deprecated_to_object(dss, prev_obj, prev_cnt);
-        if (rc)
-            LOG_GOTO(out_copy, rc, "dss_object_move failed for uuid:'%s'",
-                     obj->uuid);
+        rc = 0;
     }
+    if (rc)
+        LOG_GOTO(out_copy, rc, "dss_object_rollback failed for objid:'%s'",
+                 xfer->xt_objid);
 
 out_copy:
     copy_info_free(copy);
