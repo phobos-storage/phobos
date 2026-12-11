@@ -172,9 +172,6 @@ int execute_and_commit_or_rollback(PGconn *conn, GString *request,
     }
 
     if (rc) {
-        if (res)
-            PQclear(*res);
-
         pho_info("Attempting to rollback after transaction failure");
 
         execute(conn, "ROLLBACK;", &tmp_res, PGRES_COMMAND_OK);
@@ -185,6 +182,11 @@ int execute_and_commit_or_rollback(PGconn *conn, GString *request,
     rc = execute(conn, "COMMIT;", &tmp_res, PGRES_COMMAND_OK);
 
 cleanup:
+    /* On failure, return no result: the caller may still PQclear() it */
+    if (rc && res) {
+        PQclear(*res);
+        *res = NULL;
+    }
     PQclear(tmp_res);
     return rc;
 }
