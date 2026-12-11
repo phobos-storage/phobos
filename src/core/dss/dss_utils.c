@@ -30,9 +30,11 @@
 #include "dss_utils.h"
 #include "pho_common.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <libpq-fe.h>
 #include <stdbool.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -95,6 +97,38 @@ static void reconnect(PGconn *conn)
         pho_warn("Connection to the DSS still down: %s", PQerrorMessage(conn));
 }
 
+/**
+ * Whether \p request, sent with the transaction state \p txn, cannot have
+ * committed anything: it was not sent (no session), it is a single SELECT, or
+ * it opened a transaction ('BEGIN; ...') it does not commit itself.
+ */
+static bool cannot_have_committed(const char *request,
+                                  PGTransactionStatusType txn)
+{
+    const char *semicolon = strchr(request, ';');
+
+    if (txn == PQTRANS_UNKNOWN)
+        return true;
+
+    if (txn != PQTRANS_IDLE)
+        return false;
+
+    if (strncmp(request, "SELECT ", strlen("SELECT ")) == 0) {
+        /* A single statement: nothing but blanks after its semicolon */
+        if (semicolon == NULL)
+            return true;
+
+        for (semicolon++; *semicolon != '\0'; semicolon++)
+            if (!isspace((unsigned char) *semicolon))
+                return false;
+
+        return true;
+    }
+
+    return strncmp(request, "BEGIN;", strlen("BEGIN;")) == 0 &&
+           strstr(request, "COMMIT") == NULL;
+}
+
 /** Seconds elapsed since \p start, on the monotonic clock */
 static int seconds_since(const struct timespec *start)
 {
@@ -108,6 +142,7 @@ int execute(PGconn *conn, const char *request, PGresult **res,
             ExecStatusType tested)
 {
     int max_budget = dss_retry_max_seconds();
+    bool replayed_on_new_session = false;
     struct timespec first_failure;
     bool failed_before = false;
     int elapsed;
@@ -171,6 +206,19 @@ int execute(PGconn *conn, const char *request, PGresult **res,
                       request_error(conn, *res));
             /* Reconnect even without retry budget, for the next request */
             reconnect(conn);
+
+            /* A request that cannot have committed is replayed once on the
+             * new session, at once and even without retry budget, so that
+             * a server restart or an idle disconnect does not fail it
+             */
+            if (PQstatus(conn) == CONNECTION_OK && !replayed_on_new_session &&
+                cannot_have_committed(request, txn)) {
+                pho_info("Replaying the request on the new session");
+                replayed_on_new_session = true;
+                PQclear(*res);
+                *res = NULL;
+                continue;
+            }
         }
 
         /* A transaction opened by a previous request is lost or aborted:
