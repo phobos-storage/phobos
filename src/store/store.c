@@ -1452,6 +1452,46 @@ static int store_end_delete_xfer(struct phobos_handle *pho,
 }
 
 /**
+ * Retry a layout insert that failed with -ECOMM, unless it was committed and
+ * only its reply was lost.
+ */
+static int layout_insert_retry(struct dss_handle *dss,
+                               struct layout_info *layout)
+{
+    struct layout_info *found = NULL;
+    struct dss_filter filter;
+    int cnt = 0;
+    int rc;
+
+    rc = dss_filter_build(&filter,
+                          "{\"$AND\": ["
+                          "  {\"DSS::LYT::object_uuid\": \"%s\"},"
+                          "  {\"DSS::LYT::version\": %d},"
+                          "  {\"DSS::LYT::copy_name\": \"%s\"}"
+                          "]}", layout->uuid, layout->version,
+                          layout->copy_name);
+    if (rc)
+        return -ECOMM;
+
+    rc = dss_layout_get(dss, &filter, &found, &cnt);
+    dss_filter_free(&filter);
+    if (rc)
+        return -ECOMM;
+    dss_res_free(found, cnt);
+
+    if (cnt == 0) {
+        /* -EEXIST means the first insert was committed after the check */
+        rc = dss_layout_insert(dss, layout, 1);
+        if (rc != -EEXIST)
+            return rc;
+    }
+
+    pho_info("Layout of object uuid:'%s' version %d committed, its reply was "
+             "lost", layout->uuid, layout->version);
+    return 0;
+}
+
+/**
  * Set \p rc on target \p from and on every later target not already failed.
  */
 static void fail_unsaved_targets(struct pho_xfer_desc *xfer, int from, int rc)
@@ -1490,6 +1530,8 @@ static int store_end_encoder_xfer(struct phobos_handle *pho,
         encoder->dest_layout[i].version = xfer->xd_targets[i].xt_version;
 
         rc = dss_layout_insert(dss, &encoder->dest_layout[i], 1);
+        if (rc == -ECOMM)
+            rc = layout_insert_retry(dss, &encoder->dest_layout[i]);
         if (rc) {
             pho_error(rc, "Error while saving layout for objid: '%s'",
                       xfer->xd_targets[i].xt_objid);
@@ -1516,6 +1558,10 @@ static int store_end_encoder_xfer(struct phobos_handle *pho,
 
         rc2 = dss_copy_update(dss, &copy, &copy, 1,
                               DSS_COPY_UPDATE_COPY_STATUS);
+        /* Setting the status is idempotent, so retry it once on -ECOMM */
+        if (rc2 == -ECOMM)
+            rc2 = dss_copy_update(dss, &copy, &copy, 1,
+                                  DSS_COPY_UPDATE_COPY_STATUS);
         if (rc2) {
             fail_unsaved_targets(xfer, i, rc2);
             LOG_RETURN(rc2, "Error while updating copy status to complete");
