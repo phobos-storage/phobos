@@ -656,6 +656,21 @@ static int object_version_is_live(struct dss_handle *dss,
 }
 
 /**
+ * Record in \p xfer the version a request that failed with -ECOMM may still
+ * have committed, so that the cleanup of the failed put rolls it back if it
+ * is live: object_md_del() only rolls back this exact version.
+ */
+static void record_uncertain_version(struct pho_xfer_target *xfer,
+                                     const char *uuid, int version)
+{
+    pho_warn("Cannot tell whether objid:'%s' version %d was committed, the "
+             "cleanup of the put will roll it back if it was",
+             xfer->xt_objid, version);
+    xfer->xt_objuuid = xstrdup(uuid);
+    xfer->xt_version = version;
+}
+
+/**
  * Create the first version of \p obj and its copy \p copy_name in one
  * transaction. The uuid is generated here so that object_version_is_live()
  * can check it after a lost reply. The caller frees obj->uuid.
@@ -724,6 +739,8 @@ int object_md_save(struct dss_handle *dss, struct pho_xfer_target *xfer,
                   xfer->xt_objid, md_repr->str);
 
         rc = object_create(dss, &obj, copy_name);
+        if (rc == -ECOMM)
+            record_uncertain_version(xfer, obj.uuid, obj.version);
         if (rc)
             LOG_GOTO(out_unlock, rc, "object_create failed for objid:'%s'",
                      obj.oid);
@@ -756,6 +773,8 @@ int object_md_save(struct dss_handle *dss, struct pho_xfer_target *xfer,
                       obj.oid);
 
             rc = object_create(dss, &obj, copy_name);
+            if (rc == -ECOMM)
+                record_uncertain_version(xfer, obj.uuid, obj.version);
             if (rc)
                 LOG_GOTO(out_unlock, rc,
                          "object_create failed for objid:'%s'",
@@ -805,6 +824,8 @@ int object_md_save(struct dss_handle *dss, struct pho_xfer_target *xfer,
                      xfer->xt_objid);
             rc = 0;
         }
+        if (rc == -ECOMM)
+            record_uncertain_version(xfer, obj_res->uuid, obj_res->version);
         if (rc)
             LOG_GOTO(out_res, rc, "dss_object_overwrite failed for objid:'%s'",
                      xfer->xt_objid);
@@ -840,7 +861,9 @@ out_md:
 
 /**
  * Delete xfer metadata from the DSS by \a objid, making the oid free to be used
- * again (unless layout information still lay in the DSS).
+ * again (unless layout information still lay in the DSS). Only the version the
+ * put created (xt_objuuid and xt_version) is rolled back, and only while it is
+ * the live one: a target whose metadata was not saved has nothing to roll back.
  */
 int object_md_del(struct dss_handle *dss, struct pho_xfer_target *xfer,
                   const char *copy_name)
@@ -860,6 +883,12 @@ int object_md_del(struct dss_handle *dss, struct pho_xfer_target *xfer,
     int rc;
 
     ENTRY;
+
+    if (xfer->xt_objuuid == NULL) {
+        pho_debug("No metadata saved for objid:'%s', nothing to roll back",
+                  xfer->xt_objid);
+        return 0;
+    }
 
     /* Retrieve object to get uuid and version info */
     rc = dss_filter_build(&filter, "{\"DSS::OBJ::oid\": \"%s\"}",
@@ -883,6 +912,13 @@ int object_md_del(struct dss_handle *dss, struct pho_xfer_target *xfer,
     if (obj_cnt != 1)
         LOG_GOTO(out_res, rc = -EINVAL, "object '%s' does not exist",
                  xfer->xt_objid);
+
+    if (strcmp(obj->uuid, xfer->xt_objuuid) != 0 ||
+        obj->version != xfer->xt_version) {
+        pho_verb("The live version of objid:'%s' is not the one this put "
+                 "created, nothing to roll back", xfer->xt_objid);
+        goto out_res;
+    }
 
     /* Check if the performed operation was an overwrite PUT */
     rc = dss_filter_build(&filter,

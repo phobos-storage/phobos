@@ -322,6 +322,16 @@ static const struct pho_xfer_desc PUT_XFER = {
     .xd_targets = &PUT_XFER_TARGET,
 };
 
+/* the version a lost request may have committed is recorded for the cleanup */
+static void check_uncertain_version(struct pho_xfer_target *target,
+                                    int version)
+{
+    assert_non_null(target->xt_objuuid);
+    assert_int_equal(target->xt_version, version);
+    free(target->xt_objuuid);
+    target->xt_objuuid = NULL;
+}
+
 static void oms_dss_lock_failure(void **state)
 {
     struct pho_xfer_desc xfer = PUT_XFER;
@@ -374,7 +384,7 @@ static void oms_dss_object_create_lost_connection(void **state)
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
     assert_int_equal(rc, -ECOMM);
-    assert_null(xfer.xd_targets->xt_objuuid);
+    check_uncertain_version(xfer.xd_targets, 1);
 
     /* the check fails with -ECOMM too and is tried again */
     will_return(pho_attrs_to_json, 0);
@@ -388,7 +398,7 @@ static void oms_dss_object_create_lost_connection(void **state)
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
     assert_int_equal(rc, -ECOMM);
-    assert_null(xfer.xd_targets->xt_objuuid);
+    check_uncertain_version(xfer.xd_targets, 1);
 
     /* the check fails twice: the creation is reported as failed */
     will_return(pho_attrs_to_json, 0);
@@ -402,7 +412,7 @@ static void oms_dss_object_create_lost_connection(void **state)
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
     assert_int_equal(rc, -ECOMM);
-    assert_null(xfer.xd_targets->xt_objuuid);
+    check_uncertain_version(xfer.xd_targets, 1);
 }
 
 /* lost reply after the COMMIT: the object is found, the creation succeeded */
@@ -523,7 +533,7 @@ static void oms_dss_object_overwrite_lost_connection(void **state)
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
     assert_int_equal(rc, -ECOMM);
-    assert_null(xfer.xd_targets->xt_objuuid);
+    check_uncertain_version(xfer.xd_targets, 8);
 
     /* the check fails twice: the overwrite is reported as failed */
     will_return(pho_attrs_to_json, 0);
@@ -539,7 +549,7 @@ static void oms_dss_object_overwrite_lost_connection(void **state)
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
     assert_int_equal(rc, -ECOMM);
-    assert_null(xfer.xd_targets->xt_objuuid);
+    check_uncertain_version(xfer.xd_targets, 8);
 
     /* a check failing with another error is not retried */
     will_return(pho_attrs_to_json, 0);
@@ -553,7 +563,7 @@ static void oms_dss_object_overwrite_lost_connection(void **state)
     rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
                         NULL, NULL);
     assert_int_equal(rc, -ECOMM);
-    assert_null(xfer.xd_targets->xt_objuuid);
+    check_uncertain_version(xfer.xd_targets, 8);
 }
 
 /* lost reply after the COMMIT: the new version is live, the overwrite
@@ -705,9 +715,20 @@ static void oms_success_with_overwrite(void **state)
 }
 
 /** Tests for object_md_del */
+static struct pho_xfer_target DEL_XFER_TARGET = {
+    .xt_objid = "dummy-object",
+    .xt_objuuid = "abcdefgh12345678",
+    .xt_version = 7,
+};
+
+static const struct pho_xfer_desc DEL_XFER = {
+    .xd_ntargets = 1,
+    .xd_targets = &DEL_XFER_TARGET,
+};
+
 static void omd_dss_filter_build_for_get_failure(void **state)
 {
-    struct pho_xfer_desc xfer = PUT_XFER;
+    struct pho_xfer_desc xfer = DEL_XFER;
     int rc;
 
     (void)state;
@@ -717,15 +738,35 @@ static void omd_dss_filter_build_for_get_failure(void **state)
     assert_int_equal(rc, -ENOMEM);
 }
 
-static struct pho_xfer_target DEL_XFER_TARGET = {
-    .xt_objid = "dummy-object",
-    .xt_objuuid = "abcdefgh12345678",
-};
+/* a target whose metadata was not saved has nothing to roll back */
+static void omd_nothing_saved(void **state)
+{
+    struct pho_xfer_target target = { .xt_objid = "dummy-object" };
+    int rc;
 
-static const struct pho_xfer_desc DEL_XFER = {
-    .xd_ntargets = 1,
-    .xd_targets = &DEL_XFER_TARGET,
-};
+    (void)state;
+
+    rc = object_md_del(NULL, &target, NULL);
+    assert_int_equal(rc, 0);
+}
+
+/* the live version is not the one the put created: it is not rolled back */
+static void omd_other_live_version(void **state)
+{
+    struct pho_xfer_target target = DEL_XFER_TARGET;
+    int rc;
+
+    (void)state;
+
+    target.xt_version = 8;
+
+    will_return(dss_filter_build, 0);
+    will_return(dss_lock, 0);
+    MOCK_DSS_OBJECT_GET(0, 1);
+    will_return(dss_unlock, 0);
+    rc = object_md_del(NULL, &target, NULL);
+    assert_int_equal(rc, 0);
+}
 
 static void omd_dss_lock_failure(void **state)
 {
@@ -975,6 +1016,8 @@ int main(void)
         cmocka_unit_test(oms_success_with_fake_overwrite),
         cmocka_unit_test(oms_success_with_overwrite),
 
+        cmocka_unit_test(omd_nothing_saved),
+        cmocka_unit_test(omd_other_live_version),
         cmocka_unit_test(omd_dss_filter_build_for_get_failure),
         cmocka_unit_test(omd_dss_lock_failure),
         cmocka_unit_test(omd_dss_object_get_failure),
