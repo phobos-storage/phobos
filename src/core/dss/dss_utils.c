@@ -30,8 +30,12 @@
 #include "dss_utils.h"
 #include "pho_common.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <libpq-fe.h>
+#include <stdbool.h>
+#include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 struct sqlerr_map_item {
@@ -66,24 +70,120 @@ static const struct sqlerr_map_item sqlerr_map[] = {
     {"", -ECOMM}
 };
 
+/**
+ * Return the error message of a failed request: the server message if there
+ * is one, the libpq message otherwise.
+ */
+static const char *request_error(PGconn *conn, const PGresult *res)
+{
+    const char *msg = PQresultErrorField(res, PG_DIAG_MESSAGE_PRIMARY);
+
+    return msg ? : PQerrorMessage(conn);
+}
+
+/**
+ * Try once to re-establish a lost connection. The PGconn is reset in place,
+ * so every user of the handle gets the new session.
+ */
+static void reconnect(PGconn *conn)
+{
+    if (PQstatus(conn) != CONNECTION_BAD)
+        return;
+
+    PQreset(conn);
+    if (PQstatus(conn) == CONNECTION_OK)
+        pho_info("Connection to the DSS re-established");
+    else
+        pho_warn("Connection to the DSS still down: %s", PQerrorMessage(conn));
+}
+
+/**
+ * Whether \p request, sent with the transaction state \p txn, cannot have
+ * committed anything: it was not sent (no session), it is a single SELECT, or
+ * it opened a transaction ('BEGIN; ...') it does not commit itself.
+ */
+static bool cannot_have_committed(const char *request,
+                                  PGTransactionStatusType txn)
+{
+    const char *semicolon = strchr(request, ';');
+
+    if (txn == PQTRANS_UNKNOWN)
+        return true;
+
+    if (txn != PQTRANS_IDLE)
+        return false;
+
+    if (strncmp(request, "SELECT ", strlen("SELECT ")) == 0) {
+        /* A single statement: nothing but blanks after its semicolon */
+        if (semicolon == NULL)
+            return true;
+
+        for (semicolon++; *semicolon != '\0'; semicolon++)
+            if (!isspace((unsigned char) *semicolon))
+                return false;
+
+        return true;
+    }
+
+    return strncmp(request, "BEGIN;", strlen("BEGIN;")) == 0 &&
+           strstr(request, "COMMIT") == NULL;
+}
+
+/** Seconds elapsed since \p start, on the monotonic clock */
+static int seconds_since(const struct timespec *start)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec - start->tv_sec;
+}
+
 int execute(PGconn *conn, const char *request, PGresult **res,
             ExecStatusType tested)
 {
     int max_budget = dss_retry_max_seconds();
-    int elapsed = 0;
+    bool replayed_on_new_session = false;
+    struct timespec first_failure;
+    bool failed_before = false;
+    int elapsed;
     int delay = 1;
     int rc;
 
     pho_debug("Executing request: '%s'", request);
 
     while (true) {
+        /* Transaction state before the request. PQTRANS_UNKNOWN means
+         * there is no session, so a replay cannot lose anything.
+         */
+        PGTransactionStatusType txn = PQtransactionStatus(conn);
+        ExecStatusType status;
         int remaining = delay;
 
         *res = PQexec(conn, request);
-        if (PQresultStatus(*res) == tested)
+        status = PQresultStatus(*res);
+        if (status == tested)
             return 0;
 
         rc = psql_state2errno(*res);
+
+        /* Only the server sets a SQLSTATE, so an error raised by libpq
+         * itself also maps to 0: a request that could not be sent (NULL
+         * result), a connection lost during the request, or a reply libpq
+         * could not parse.
+         */
+        if (rc == 0 && (*res == NULL || status == PGRES_FATAL_ERROR ||
+                        status == PGRES_BAD_RESPONSE ||
+                        PQstatus(conn) == CONNECTION_BAD))
+            rc = -ECOMM;
+
+        if (rc == 0) {
+            /* The request completed with another status than expected,
+             * e.g. rows from a statement expected to return none
+             */
+            pho_warn("Request returned %s, %s was expected",
+                     PQresStatus(status), PQresStatus(tested));
+            return 0;
+        }
 
         /* Only retry transient errors (mapped to -ECOMM by the catch-all
          * in psql_state2errno: connection loss, serialization failure,
@@ -91,23 +191,60 @@ int execute(PGconn *conn, const char *request, PGresult **res,
          * unique constraint, -EINVAL, -ENOLCK) cannot succeed on retry.
          */
         if (rc != -ECOMM)
-            LOG_RETURN(rc, "Request failed: %s",
-                       PQresultErrorField(*res, PG_DIAG_MESSAGE_PRIMARY));
+            LOG_RETURN(rc, "Request failed: %s", request_error(conn, *res));
+
+        /* The retry budget counts all the time spent after the first
+         * failure: reconnecting, sleeping and replaying
+         */
+        if (!failed_before) {
+            clock_gettime(CLOCK_MONOTONIC, &first_failure);
+            failed_before = true;
+        }
+
+        if (PQstatus(conn) == CONNECTION_BAD) {
+            pho_error(rc, "Connection to the DSS lost: %s",
+                      request_error(conn, *res));
+            /* Reconnect even without retry budget, for the next request */
+            reconnect(conn);
+
+            /* A request that cannot have committed is replayed once on the
+             * new session, at once and even without retry budget, so that
+             * a server restart or an idle disconnect does not fail it
+             */
+            if (PQstatus(conn) == CONNECTION_OK && !replayed_on_new_session &&
+                cannot_have_committed(request, txn)) {
+                pho_info("Replaying the request on the new session");
+                replayed_on_new_session = true;
+                PQclear(*res);
+                *res = NULL;
+                continue;
+            }
+        }
+
+        /* A transaction opened by a previous request is lost or aborted:
+         * the caller must fail the whole operation, not replay this request
+         */
+        if (txn == PQTRANS_INTRANS || txn == PQTRANS_INERROR)
+            LOG_RETURN(rc, "Request failed inside a transaction: %s",
+                       request_error(conn, *res));
 
         if (max_budget <= 0)
-            LOG_RETURN(rc, "Request failed: %s",
-                       PQresultErrorField(*res, PG_DIAG_MESSAGE_PRIMARY));
+            LOG_RETURN(rc, "Request failed: %s", request_error(conn, *res));
 
+        elapsed = seconds_since(&first_failure);
         if (elapsed + delay > max_budget)
             LOG_RETURN(rc, "Request failed after %d s of retry: %s",
-                       elapsed,
-                       PQresultErrorField(*res, PG_DIAG_MESSAGE_PRIMARY));
+                       elapsed, request_error(conn, *res));
 
         pho_warn("Request failed (rc=%d), retrying in %d s", rc, delay);
 
         PQclear(*res);
         *res = NULL;
-        elapsed += delay;
+
+        /* End the transaction this request opened before replaying it */
+        if (PQstatus(conn) == CONNECTION_OK &&
+            PQtransactionStatus(conn) != PQTRANS_IDLE)
+            PQclear(PQexec(conn, "ROLLBACK;"));
 
         remaining = delay;
         while (remaining > 0)
@@ -118,12 +255,12 @@ int execute(PGconn *conn, const char *request, PGresult **res,
             while (PQstatus(conn) != CONNECTION_OK) {
                 pho_warn("PQreset failed, connection still down");
 
+                elapsed = seconds_since(&first_failure);
                 if (elapsed + delay > max_budget)
                     LOG_RETURN(-ECOMM,
                                "Connection lost, retry budget exhausted "
                                "after %d s", elapsed);
 
-                elapsed += delay;
                 remaining = delay;
                 while (remaining > 0)
                     remaining = sleep(remaining);
@@ -169,15 +306,18 @@ int execute_and_commit_or_rollback(PGconn *conn, GString *request,
     } else {
         rc = execute(conn, request->str, &tmp_res, tested);
         PQclear(tmp_res);
+        tmp_res = NULL;
     }
 
     if (rc) {
-        if (res)
-            PQclear(*res);
-
-        pho_info("Attempting to rollback after transaction failure");
-
-        execute(conn, "ROLLBACK;", &tmp_res, PGRES_COMMAND_OK);
+        /* Without a session or an open transaction, there is nothing to
+         * roll back, and a ROLLBACK would only reconnect or retry again
+         */
+        if (PQtransactionStatus(conn) == PQTRANS_INTRANS ||
+            PQtransactionStatus(conn) == PQTRANS_INERROR) {
+            pho_info("Attempting to rollback after transaction failure");
+            execute(conn, "ROLLBACK;", &tmp_res, PGRES_COMMAND_OK);
+        }
 
         goto cleanup;
     }
@@ -185,6 +325,11 @@ int execute_and_commit_or_rollback(PGconn *conn, GString *request,
     rc = execute(conn, "COMMIT;", &tmp_res, PGRES_COMMAND_OK);
 
 cleanup:
+    /* On failure, return no result: the caller may still PQclear() it */
+    if (rc && res) {
+        PQclear(*res);
+        *res = NULL;
+    }
     PQclear(tmp_res);
     return rc;
 }

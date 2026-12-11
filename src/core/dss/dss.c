@@ -32,6 +32,7 @@
 #include <libpq-fe.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include "pho_dss.h"
@@ -111,6 +112,29 @@ static inline int check_db_version(struct dss_handle *handle)
     return rc;
 }
 
+/**
+ * Default connect_timeout in seconds, used when neither the connection string
+ * nor PGCONNECT_TIMEOUT sets one.
+ */
+#define DSS_DEFAULT_CONNECT_TIMEOUT "10"
+
+/**
+ * Connect with \p conn_str and the default connect_timeout. The connection
+ * string comes last, so that its own connect_timeout takes precedence.
+ */
+static PGconn *dss_connect(const char *conn_str)
+{
+    const char * const keywords[] = { "connect_timeout", "dbname", NULL };
+    const char * const values[] = { DSS_DEFAULT_CONNECT_TIMEOUT, conn_str,
+                                    NULL };
+
+    /* An explicit value would override PGCONNECT_TIMEOUT */
+    if (getenv("PGCONNECT_TIMEOUT"))
+        return PQconnectdb(conn_str);
+
+    return PQconnectdbParams(keywords, values, 1);
+}
+
 int dss_init(struct dss_handle *handle)
 {
     const char *conn_str;
@@ -134,7 +158,7 @@ int dss_init(struct dss_handle *handle)
     delay = 1;
 
     while (true) {
-        handle->dh_conn = PQconnectdb(conn_str);
+        handle->dh_conn = dss_connect(conn_str);
 
         if (PQstatus(handle->dh_conn) == CONNECTION_OK)
             break;
