@@ -1530,6 +1530,28 @@ static int layout_insert_retry(struct dss_handle *dss,
 /**
  * Set \p rc on target \p from and on every later target not already failed.
  */
+/**
+ * Mark the extents of \p layout as orphan, for the garbage collector. An
+ * update of extents that were not inserted changes nothing, and the update is
+ * tried once more on -ECOMM, being idempotent.
+ */
+static void orphan_extents(struct dss_handle *dss, struct layout_info *layout)
+{
+    int rc;
+    int i;
+
+    for (i = 0; i < layout->ext_count; ++i)
+        layout->extents[i].state = PHO_EXT_ST_ORPHAN;
+
+    rc = dss_extent_update(dss, layout->extents, layout->extents,
+                           layout->ext_count);
+    if (rc == -ECOMM)
+        rc = dss_extent_update(dss, layout->extents, layout->extents,
+                               layout->ext_count);
+    if (rc)
+        pho_error(rc, "Error while updating extents to orphan");
+}
+
 static void fail_unsaved_targets(struct pho_xfer_desc *xfer, int from, int rc)
 {
     int i;
@@ -1556,6 +1578,9 @@ static int store_end_encoder_xfer(struct phobos_handle *pho,
         rc = dss_extent_insert(dss, encoder->dest_layout[i].extents,
                                encoder->dest_layout[i].ext_count,
                                DSS_SET_FULL_INSERT);
+        if (rc == -ECOMM)
+            /* The insert may have been committed, with only its reply lost */
+            orphan_extents(dss, &encoder->dest_layout[i]);
         if (rc) {
             fail_unsaved_targets(xfer, i, rc);
             LOG_RETURN(rc, "Error while saving extents for objid: '%s'",
@@ -1572,14 +1597,7 @@ static int store_end_encoder_xfer(struct phobos_handle *pho,
             pho_error(rc, "Error while saving layout for objid: '%s'",
                       xfer->xd_targets[i].xt_objid);
 
-            for (int j = 0; j < encoder->dest_layout[i].ext_count; ++j)
-                encoder->dest_layout[i].extents[j].state = PHO_EXT_ST_ORPHAN;
-
-            rc2 = dss_extent_update(dss, encoder->dest_layout[i].extents,
-                                    encoder->dest_layout[i].extents,
-                                    encoder->dest_layout[i].ext_count);
-            if (rc2)
-                pho_error(rc2, "Error while updating extents to orphan");
+            orphan_extents(dss, &encoder->dest_layout[i]);
 
             fail_unsaved_targets(xfer, i, rc);
             return rc;
