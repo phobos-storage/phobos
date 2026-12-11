@@ -10,21 +10,21 @@ variables:
     CI_CCC_TIMELIMIT: "240"
 
 include:
-#    - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-review@~latest
-#      rules:
-#        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-#      inputs:
-#        stream_logs: true
+    - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-review@~latest
+      rules:
+          - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $RUN_AI_JOBS == "true"
+      inputs:
+          stream_logs: true
     - local: '/gitlab-ci/lint.yml'
       rules:
-        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+          - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - local: '/gitlab-ci/ci.yml'
       rules:
-        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-        - if: $CI_PIPELINE_SOURCE == "web"
-#   - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-diagnose-failure@~latest
-#     rules:
-#       - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+          - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+          - if: $CI_PIPELINE_SOURCE == "web"
+    - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-diagnose-failure@~latest
+      rules:
+          - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $RUN_AI_JOBS == "true"
 
 Sync to Github:
     stage: sync
