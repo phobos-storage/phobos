@@ -1,0 +1,77 @@
+.ci-common:
+    tags: [storage-dev]
+    timeout: "3 hours"
+    needs:
+        - job: Pylint
+          optional: true
+        - job: Code Check
+          optional: true
+    variables:
+        QUADSTOR_FILE: "quadstor-vtl-ext-3.0.78.86-rhel.x86_64.rpm"
+    artifacts:
+        paths:
+            - coredumps/
+        expire_in: 1 day
+
+workflow:
+    rules:
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+        - if: $CI_PIPELINE_SOURCE == "web"
+
+RHEL-8 Tests:
+    stage: ci
+    image: "gitlab-ocean3.8"
+    extends: [.ci-common]
+    variables:
+        CI_CCC_WITH_DOCKER: "false"
+        CI_CCC_WITH_VM: "true"
+        WITH_QUADSTORVTL: "true"
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh
+    script:
+        - ./gitlab-ci/phobos-ci.sh
+
+Valgrind Tests:
+    stage: ci
+    image: "gitlab-ocean3.8"
+    extends: [.ci-common]
+    variables:
+        CI_CCC_WITH_DOCKER: "false"
+        CI_CCC_WITH_VM: "true"
+        WITH_QUADSTORVTL: "true"
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh
+    script:
+        - ./gitlab-ci/phobos-ci.sh --check-valgrind
+
+# Single-VM phobos + lustre HSM acceptance tests; the phobos.conf used by
+# the flow defaults to the tape family, so the quadstor VTL is needed too
+HSM Tests:
+    stage: ci
+    image: "gitlab-ocean3.8"
+    extends: [.ci-common]
+    variables:
+        CI_CCC_WITH_DOCKER: "false"
+        CI_CCC_WITH_VM: "true"
+        WITH_QUADSTORVTL: "true"
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh
+    script:
+        - export http_proxy=$HTTP_PROXY_ADDR
+        - export https_proxy=$HTTP_PROXY_ADDR
+        - ./gitlab-ci/phobos-hsm-local.sh .
+
+## Disable rados tests for now; they are disabled in Jenkins already
+#Rados Tests:
+#  stage: "0"
+#  extends: [.common]
+#  rules:
+#  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+#  script:
+#  - export PCOCC_USER_DATA=~/.pcocc/cloud-user-data/ci-simple.yaml
+#  - export PCOCC_USER_CONF_DIR=~/.pcocc
+#  - export PCOCC_CLUSTER_DEFINITION=$RADOS_VM_IMAGE
+#  - export PCOCC_CPUS_PER_VM=4
+#  - export SALLOC_PARTITION=rom
+#  - ./gitlab-ci/phobos-ci.sh --enable-rados
+

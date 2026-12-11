@@ -1,0 +1,13 @@
+MOUNT=/mnt/lustre
+
+# All-in-one layout: the lustre server and client, the coordinatool, the
+# copytool and phobos all run on a single machine.
+declare -A SERVERS=(
+    ["mgs"]='([host]=vm0 [backend]=ldiskfs)'
+    ["mdt0"]='([host]=vm0 [backend]=ldiskfs)'
+    ["ost0"]='([host]=vm0 [backend]=ldiskfs)'
+)
+
+COORDINATOOL=vm0
+COPYTOOLS=vm0
+PHOBOS=vm0

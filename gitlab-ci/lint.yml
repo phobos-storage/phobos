@@ -1,0 +1,32 @@
+.lint-common:
+    tags: [storage-dev]
+    timeout: "3 hours"
+    needs: []
+
+workflow:
+    rules:
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+Pylint:
+    stage: lint
+    image: "gitlab-ocean3.8"
+    extends: [.lint-common]
+    variables:
+        CI_CCC_WITH_DOCKER: "false"
+        CI_CCC_WITH_VM: "true"
+    before_script:
+        - export http_proxy=$HTTP_PROXY_ADDR
+        - export https_proxy=$HTTP_PROXY_ADDR
+        - dnf install -y python3-pylint
+        - unset http_proxy
+        - unset https_proxy
+    script:
+        - ./gitlab-ci/pylint.sh
+
+Code Check:
+    stage: lint
+    extends: [.lint-common]
+    variables:
+        CI_CCC_WITH_DOCKER: "true"
+    script:
+        - ./gitlab-ci/code-check.sh
