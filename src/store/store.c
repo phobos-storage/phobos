@@ -596,6 +596,23 @@ DSS_FREE:
 }
 
 /**
+ * Release an object lock held by this process. After a lost connection, the
+ * release is tried once more, and -ENOLCK then means the first try succeeded.
+ */
+static int object_unlock(struct dss_handle *dss, struct object_info *obj)
+{
+    int rc = dss_unlock(dss, DSS_OBJECT, obj, 1, false);
+
+    if (rc == -ECOMM) {
+        rc = dss_unlock(dss, DSS_OBJECT, obj, 1, false);
+        if (rc == -ENOLCK)
+            rc = 0;
+    }
+
+    return rc;
+}
+
+/**
  * Check whether the version of \p obj (oid, uuid and version) is the live
  * one, to tell whether a request that failed with -ECOMM was committed. The
  * check is tried twice on -ECOMM.
@@ -806,7 +823,7 @@ out_res:
     dss_res_free(obj_res, 1);
 
 out_unlock:
-    rc2 = dss_unlock(dss, DSS_OBJECT, &obj, 1, false);
+    rc2 = object_unlock(dss, &obj);
     if (rc2) {
         rc = rc ? : rc2;
         pho_error(rc2,
@@ -945,7 +962,7 @@ out_res:
     dss_res_free(obj, obj_cnt);
 
 out_unlock:
-    rc2 = dss_unlock(dss, DSS_OBJECT, &lock_obj, 1, false);
+    rc2 = object_unlock(dss, &lock_obj);
     if (rc2) {
         rc = rc ? : rc2;
         pho_error(rc2,

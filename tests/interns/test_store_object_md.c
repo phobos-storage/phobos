@@ -583,6 +583,46 @@ static void oms_dss_object_overwrite_committed_reply_lost(void **state)
     free(xfer.xd_targets->xt_objuuid);
 }
 
+/* the unlock fails with -ECOMM and is tried again */
+static void oms_dss_unlock_lost_connection(void **state)
+{
+    struct pho_xfer_desc xfer = PUT_XFER;
+    int rc;
+
+    (void)state;
+
+    will_return(pho_attrs_to_json, 0);
+    will_return(dss_lock, 0);
+    will_return(dss_object_create, -EINVAL);
+    will_return(dss_unlock, -ECOMM);
+    will_return(dss_unlock, 0);
+    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
+                        NULL, NULL);
+    assert_int_equal(rc, -EINVAL);
+
+    /* -ENOLCK on the second try: the first one released the lock */
+    will_return(pho_attrs_to_json, 0);
+    will_return(dss_lock, 0);
+    will_return(dss_object_create, 0);
+    will_return(dss_unlock, -ECOMM);
+    will_return(dss_unlock, -ENOLCK);
+    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
+                        NULL, NULL);
+    assert_int_equal(rc, 0);
+    free(xfer.xd_targets->xt_objuuid);
+
+    /* the second try fails too: the lock is reported as not released */
+    will_return(pho_attrs_to_json, 0);
+    will_return(dss_lock, 0);
+    will_return(dss_object_create, 0);
+    will_return(dss_unlock, -ECOMM);
+    will_return(dss_unlock, -ECOMM);
+    rc = object_md_save(NULL, xfer.xd_targets, xfer.xd_params.put.overwrite,
+                        NULL, NULL);
+    assert_int_equal(rc, -ECOMM);
+    free(xfer.xd_targets->xt_objuuid);
+}
+
 static void oms_dss_unlock_failure(void **state)
 {
     struct pho_xfer_desc xfer = PUT_XFER;
@@ -929,6 +969,7 @@ int main(void)
         cmocka_unit_test(oms_dss_object_overwrite_failure),
         cmocka_unit_test(oms_dss_object_overwrite_lost_connection),
         cmocka_unit_test(oms_dss_object_overwrite_committed_reply_lost),
+        cmocka_unit_test(oms_dss_unlock_lost_connection),
         cmocka_unit_test(oms_dss_unlock_failure),
         cmocka_unit_test(oms_success_without_overwrite),
         cmocka_unit_test(oms_success_with_fake_overwrite),
