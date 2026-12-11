@@ -32,6 +32,8 @@
 
 #include <errno.h>
 #include <libpq-fe.h>
+#include <stdbool.h>
+#include <time.h>
 #include <unistd.h>
 
 struct sqlerr_map_item {
@@ -93,11 +95,22 @@ static void reconnect(PGconn *conn)
         pho_warn("Connection to the DSS still down: %s", PQerrorMessage(conn));
 }
 
+/** Seconds elapsed since \p start, on the monotonic clock */
+static int seconds_since(const struct timespec *start)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec - start->tv_sec;
+}
+
 int execute(PGconn *conn, const char *request, PGresult **res,
             ExecStatusType tested)
 {
     int max_budget = dss_retry_max_seconds();
-    int elapsed = 0;
+    struct timespec first_failure;
+    bool failed_before = false;
+    int elapsed;
     int delay = 1;
     int rc;
 
@@ -145,6 +158,14 @@ int execute(PGconn *conn, const char *request, PGresult **res,
         if (rc != -ECOMM)
             LOG_RETURN(rc, "Request failed: %s", request_error(conn, *res));
 
+        /* The retry budget counts all the time spent after the first
+         * failure: reconnecting, sleeping and replaying
+         */
+        if (!failed_before) {
+            clock_gettime(CLOCK_MONOTONIC, &first_failure);
+            failed_before = true;
+        }
+
         if (PQstatus(conn) == CONNECTION_BAD) {
             pho_error(rc, "Connection to the DSS lost: %s",
                       request_error(conn, *res));
@@ -162,6 +183,7 @@ int execute(PGconn *conn, const char *request, PGresult **res,
         if (max_budget <= 0)
             LOG_RETURN(rc, "Request failed: %s", request_error(conn, *res));
 
+        elapsed = seconds_since(&first_failure);
         if (elapsed + delay > max_budget)
             LOG_RETURN(rc, "Request failed after %d s of retry: %s",
                        elapsed, request_error(conn, *res));
@@ -170,7 +192,6 @@ int execute(PGconn *conn, const char *request, PGresult **res,
 
         PQclear(*res);
         *res = NULL;
-        elapsed += delay;
 
         /* End the transaction this request opened before replaying it */
         if (PQstatus(conn) == CONNECTION_OK &&
@@ -186,12 +207,12 @@ int execute(PGconn *conn, const char *request, PGresult **res,
             while (PQstatus(conn) != CONNECTION_OK) {
                 pho_warn("PQreset failed, connection still down");
 
+                elapsed = seconds_since(&first_failure);
                 if (elapsed + delay > max_budget)
                     LOG_RETURN(-ECOMM,
                                "Connection lost, retry budget exhausted "
                                "after %d s", elapsed);
 
-                elapsed += delay;
                 remaining = delay;
                 while (remaining > 0)
                     remaining = sleep(remaining);
@@ -237,12 +258,18 @@ int execute_and_commit_or_rollback(PGconn *conn, GString *request,
     } else {
         rc = execute(conn, request->str, &tmp_res, tested);
         PQclear(tmp_res);
+        tmp_res = NULL;
     }
 
     if (rc) {
-        pho_info("Attempting to rollback after transaction failure");
-
-        execute(conn, "ROLLBACK;", &tmp_res, PGRES_COMMAND_OK);
+        /* Without a session or an open transaction, there is nothing to
+         * roll back, and a ROLLBACK would only reconnect or retry again
+         */
+        if (PQtransactionStatus(conn) == PQTRANS_INTRANS ||
+            PQtransactionStatus(conn) == PQTRANS_INERROR) {
+            pho_info("Attempting to rollback after transaction failure");
+            execute(conn, "ROLLBACK;", &tmp_res, PGRES_COMMAND_OK);
+        }
 
         goto cleanup;
     }
