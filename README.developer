@@ -6,3 +6,18 @@
 
 * (Before RHEL8/CentOS8) Add PGSQL 9.4 to the build environment
 export PKG_CONFIG_PATH=/usr/pgsql-9.4/lib/pkgconfig
+
+## Importing a GitHub pull request for review
+
+Pull requests opened on the GitHub mirror can be reviewed and tested on
+GitLab like regular merge requests:
+
+1. Run a pipeline from the web interface (CI/CD → Pipelines → Run pipeline)
+   on `main`, with the `grab_pr` number input set to the pull request number.
+2. Start the manual *Grab PR* job: it pushes the pull request head to a
+   `pr-<N>` branch and opens a merge request carrying the pull request's
+   title and description.
+3. The lint and test jobs run on that merge request as usual.
+
+Re-running the job after the pull request is updated refreshes the branch
+and the merge request in place.
