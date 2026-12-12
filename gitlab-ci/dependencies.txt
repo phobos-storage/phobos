@@ -26,6 +26,7 @@ libuuid
 libuuid-devel
 libxml2
 libxml2-devel
+lsscsi
 ltfs
 ltrace
 make

@@ -51,8 +51,12 @@ Valgrind Tests:
     script:
         - ./gitlab-ci/phobos-ci.sh $TEST_SUITE --check-valgrind
 
-# Single-VM phobos + lustre HSM acceptance tests; the phobos.conf used by
-# the flow defaults to the tape family, so the quadstor VTL is needed too
+# Single-VM phobos + lustre HSM tests, one matrix leg per flow, routed
+# by phobos-hsm-local.sh: "acceptance" (dir-backend smoke tests; their
+# phobos.conf defaults to the tape family, so the quadstor VTL is
+# needed too) and "stanford" (the production use-case suite: tape-only,
+# tag-routed copytools behind the coordinatool, read-only tape
+# fallback)
 HSM Tests:
     stage: ci
     image: "gitlab-ocean3.8"
@@ -61,6 +65,14 @@ HSM Tests:
         CI_CCC_WITH_DOCKER: "false"
         CI_CCC_WITH_VM: "true"
         WITH_QUADSTORVTL: "true"
+    parallel:
+        matrix:
+            - FLOW: [acceptance, stanford]
+    artifacts:
+        paths:
+            - coredumps/
+            - stanford-logs/
+        expire_in: 1 day
     before_script:
         - ./gitlab-ci/install-dependencies.sh
     script:
