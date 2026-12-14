@@ -53,6 +53,10 @@ function test_drive_release
     $valg_phobos put -f tape /etc/hosts blob
 
     kill -9 $PID_LRS
+    # Also kill the ltfs daemon: it survives the LRS (daemonized by fuse) and
+    # keeps the reservation with the drive held exclusively. scsi_release only
+    # applies to an orphaned reservation: a clean umount would release it.
+    pkill -9 ltfs
     rm $PHOBOS_LRS_lock_file
 
     # There should be a scsi reservation on the drive

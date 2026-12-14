@@ -1072,8 +1072,10 @@ int phobos_admin_drive_scsi_release(struct admin_handle *adm,
                                     int num_dev, int *num_released_dev)
 {
     struct pho_id media = { .family = PHO_RSC_TAPE, .name = "", .library = ""};
+    struct dev_adapter_module *deva;
     struct fs_adapter_module *fsa;
     struct dev_info *dev_res;
+    char dev_path[PATH_MAX];
     int released_dev = 0;
     struct pho_log log;
     int rc = 0;
@@ -1098,17 +1100,36 @@ int phobos_admin_drive_scsi_release(struct admin_handle *adm,
         rc2 = dss_lock(&adm->dss, DSS_DEVICE, dev_res, 1);
         if (rc2) {
             pho_error(-rc2,
-                      "Device (family '%s', name '%s', library '%s') cannot be "
+                      "Device "FMT_PHO_ID" cannot be "
                       "locked, so cannot be released",
-                      rsc_family2str(dev_ids[i].family), dev_ids[i].name,
-                      dev_ids[i].library);
+                      PHO_ID(dev_ids[i]));
             dss_res_free(dev_res, 1);
             rc = rc ? : (rc2 == -EEXIST ? -EBUSY : rc2);
             continue;
         }
 
+        /* ltfs only works on the /dev/sg* node of a drive: the st driver does
+         * not implement SG_GET_RESERVED_SIZE, so the release would fail on the
+         * user-declared node (eg. /dev/st0). Resolve the actual node from the
+         * serial, as the LRS does when it acquires a device.
+         */
+        rc2 = get_dev_adapter(dev_res->rsc.id.family, &deva);
+        if (!rc2)
+            rc2 = ldm_dev_lookup(deva, dev_res->rsc.id.name, dev_path,
+                                 sizeof(dev_path));
+        if (rc2) {
+            pho_error(-rc2,
+                      "Device "FMT_PHO_ID" path "
+                      "cannot be resolved, so cannot be released",
+                      PHO_ID(dev_ids[i]));
+            dss_unlock(&adm->dss, DSS_DEVICE, dev_res, 1, false);
+            dss_res_free(dev_res, 1);
+            rc = rc ? : rc2;
+            continue;
+        }
+
         init_pho_log(&log, dev_ids + i, &media, PHO_LTFS_RELEASE);
-        rc2 = ldm_fs_release(fsa, dev_res->path, &log.message);
+        rc2 = ldm_fs_release(fsa, dev_path, &log.message);
         emit_log_after_action(&adm->dss, &log, PHO_LTFS_RELEASE, rc2);
         if (rc2) {
             pho_error(-rc2, "Cannot release the LTFS reservation of the drive "
