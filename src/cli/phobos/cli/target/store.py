@@ -119,7 +119,7 @@ class StoreGetMDOptHandler(BaseResourceOptHandler):
 
         if not oid and not uuid:
             self.logger.error("either 'object_id' or '--uuid' must be "
-                               "provided")
+                              "provided")
             sys.exit(os.EX_USAGE)
 
         self.logger.debug("Retrieving metadata for '%s'",
@@ -228,7 +228,7 @@ class StorePutOptHandler(XferOptHandler):
         if mput_file == '-':
             fin = sys.stdin
         else:
-            fin = open(mput_file, encoding="utf-8") # pylint: disable=consider-using-with
+            fin = open(mput_file, encoding="utf-8")
 
         mput_list = []
         for i, line in enumerate(fin):

@@ -9,17 +9,14 @@ workflow:
 
 Pylint:
     stage: lint
-    image: "gitlab-ocean3.8"
+    image: "gitlab-ocean8.10"
     extends: [.lint-common]
     variables:
         CI_CCC_WITH_DOCKER: "false"
         CI_CCC_WITH_VM: "true"
+        QUADSTOR_FILE: "quadstor-vtl-ext-3.0.78.86-rhel.x86_64.rpm"
     before_script:
-        - export http_proxy=$HTTP_PROXY_ADDR
-        - export https_proxy=$HTTP_PROXY_ADDR
-        - dnf install -y python3-pylint
-        - unset http_proxy
-        - unset https_proxy
+        - ./gitlab-ci/install-dependencies.sh
     script:
         - ./gitlab-ci/pylint.sh
 

@@ -29,4 +29,4 @@ set -x
 pylint-3 \
  --msg-template="{path}:{line}: [{msg_id}, {symbol}, {obj}] {msg}" \
  --good-names=dss,cluster,i,j,k,ex,Run,_,rc,v,fd \
- --disable=locally-disabled,fixme $to_check
+ --disable=duplicate-code,locally-disabled,fixme $to_check

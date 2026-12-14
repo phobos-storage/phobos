@@ -351,7 +351,7 @@ class StringArray(Structure): # pylint: disable=too-few-public-methods
             self.count = 0
         else:
             enc_strings = [s.encode('utf-8') if isinstance(s, str)
-                                else s for s in string_list]
+                           else s for s in string_list]
             strings = (c_char_p * len(enc_strings))(*enc_strings)
             LIBPHOBOS.string_array_init(byref(self), strings, len(enc_strings))
 

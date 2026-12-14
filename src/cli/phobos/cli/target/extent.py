@@ -118,8 +118,9 @@ class ExtentOptHandler(BaseResourceOptHandler):
             with AdminClient(lrs_required=False) as adm:
                 if kwargs['state'] == PHO_EXT_ST_ORPHAN:
                     obj_list, p_objs, n_objs = adm.extent_list(
-                                                    self.params.get('name'),
-                                                    **kwargs)
+                        self.params.get('name'),
+                        **kwargs
+                    )
                 else:
                     obj_list, p_objs, n_objs = adm.layout_list(
                         self.params.get('res'),

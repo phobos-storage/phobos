@@ -84,9 +84,10 @@ class CopyDeleteOptHandler(DeleteOptHandler):
                                                "other options are ignored.")
         parser.add_argument('--all-incomplete-delay-second',
                             type=lambda x: int(x) if int(x) >= 0 else
-                                     ArgumentTypeError(
-                                         "--all-incomplete-delay-second "
-                                         "must be a positive integer"),
+                            ArgumentTypeError(
+                                "--all-incomplete-delay-second "
+                                "must be a positive integer"
+                            ),
                             help="(only taken into account if --all-incomplete "
                                  "or --all-incomplete-dry-run option are set) "
                                  "Delay in second before an incomplete copy "
@@ -192,8 +193,8 @@ class CopyOptHandler(XferOptHandler):
         """Copy deletion"""
         if self.params.get('all_incomplete'):
             self.delete_incomplete(
-               False,
-               self.params.get('all_incomplete_delay_second'))
+                False,
+                self.params.get('all_incomplete_delay_second'))
             return
 
         if self.params.get('all_incomplete_dry_run'):

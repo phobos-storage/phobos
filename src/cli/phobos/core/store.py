@@ -896,8 +896,9 @@ class UtilClient:
     def delete_incomplete_copy(dry_run, delay_second: Optional[int] = None):
         """Delete incomplete copie"""
         rc = LIBPHOBOS.phobos_delete_incomplete_copy(
-                dry_run,
-                None if delay_second is None else byref(c_int(delay_second)))
+            dry_run,
+            None if delay_second is None else byref(c_int(delay_second))
+        )
         if rc:
             raise EnvironmentError(rc, "Failed to delete incomplete copies")
 

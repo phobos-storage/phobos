@@ -106,16 +106,16 @@ class MigratorTest(unittest.TestCase):
             # Add --restrict-key option because since PostgreSQL 13.22, the
             # pg_dump command appends a `\restrict key` to the dump file. If the
             # key is not provided, it is generated randomly.
-            process = Popen("psql --version | awk '{print $3}'", # pylint: disable=consider-using-with
+            process = Popen("psql --version | awk '{print $3}'",
                             shell=True, stdout=PIPE)
             out_version, _ = process.communicate()
 
             if float(out_version) >= 13.22:
-                process = Popen(['sudo', '-u', 'postgres', 'pg_dump', '-s', # pylint: disable=consider-using-with
+                process = Popen(['sudo', '-u', 'postgres', 'pg_dump', '-s',
                                  '-U', 'phobos', f'--restrict-key=key{idx}',
                                  '-f', '/tmp/schema_dump', 'phobos_test'])
             else:
-                process = Popen(['sudo', '-u', 'postgres', 'pg_dump', '-s', # pylint: disable=consider-using-with
+                process = Popen(['sudo', '-u', 'postgres', 'pg_dump', '-s',
                                  '-U', 'phobos', '-f', '/tmp/schema_dump',
                                  'phobos_test'])
 
@@ -125,18 +125,18 @@ class MigratorTest(unittest.TestCase):
             self.migrator.create_schema(ORDERED_SCHEMAS[idx - 1])
             self.migrator.migrate(version)
             if float(out_version) >= 13.22:
-                process = Popen(['sudo', '-u', 'postgres', 'pg_dump', '-s', # pylint: disable=consider-using-with
+                process = Popen(['sudo', '-u', 'postgres', 'pg_dump', '-s',
                                  '-U', 'phobos', f'--restrict-key=key{idx}',
                                  '-f', '/tmp/migrate_dump', 'phobos_test'])
             else:
-                process = Popen(['sudo', '-u', 'postgres', 'pg_dump', '-s', # pylint: disable=consider-using-with
+                process = Popen(['sudo', '-u', 'postgres', 'pg_dump', '-s',
                                  '-U', 'phobos', '-f', '/tmp/migrate_dump',
                                  'phobos_test'])
 
             process.wait()
             self.migrator.drop_tables()
 
-            process = Popen(['diff', '/tmp/schema_dump', '/tmp/migrate_dump'], # pylint: disable=consider-using-with
+            process = Popen(['diff', '/tmp/schema_dump', '/tmp/migrate_dump'],
                             stdout=PIPE)
             out_diff, _ = process.communicate()
 
@@ -161,7 +161,7 @@ class MigratorTest(unittest.TestCase):
     def exit_put_get_migration(self, success, msg=None):
         """Function to cleanup"""
         Popen("pid=$(pgrep phobosd); kill $pid; while kill -0 $pid; \
-               do sleep 1; done", shell=True).wait() # pylint: disable=consider-using-with
+               do sleep 1; done", shell=True).wait()
         shutil.rmtree('/run/phobosd')
         os.unlink('oid-file')
 
@@ -227,23 +227,23 @@ class MigratorTest(unittest.TestCase):
 
             os.mkdir('/run/phobosd')
 
-            Popen("DAEMON_PID_FILEPATH=/run/phobosd/phobosd.pid $phobosd", # pylint: disable=consider-using-with
+            Popen("DAEMON_PID_FILEPATH=/run/phobosd/phobosd.pid $phobosd",
                   shell=True, stdout=PIPE)
 
             # Check that phobosd is running
             nb_try = 0
-            process = Popen('$phobos phobosd ping', shell=True, stdout=PIPE) # pylint: disable=consider-using-with
+            process = Popen('$phobos phobosd ping', shell=True, stdout=PIPE)
             result, _ = process.communicate()
             while process.returncode and nb_try < 5:
                 time.sleep(0.5)
                 nb_try += 1
-                process = Popen('$phobos phobosd ping', shell=True, stdout=PIPE) # pylint: disable=consider-using-with
+                process = Popen('$phobos phobosd ping', shell=True, stdout=PIPE)
                 result, _ = process.communicate()
 
             if process.returncode:
                 self.exit_put_get_migration(False, "Failed to ping phobosd")
 
-            process = Popen('$phobos get oid oid-file', shell=True, stdout=PIPE) # pylint: disable=consider-using-with
+            process = Popen('$phobos get oid oid-file', shell=True, stdout=PIPE)
             result, _ = process.communicate()
             if process.returncode:
                 print(result.decode('utf-8'))

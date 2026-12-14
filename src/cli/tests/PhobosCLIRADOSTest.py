@@ -45,7 +45,7 @@ class RadosPoolAddTest(PhobosCLITest.BasicExecutionTest):
     """
     def setUp(self):
         """Set up self.cluster and self.dss"""
-        self.cluster = rados.Rados(conffile='/etc/ceph/ceph.conf')
+        self.cluster = rados.Rados(conffile='/etc/ceph/ceph.conf') # pylint: disable=no-member
         self.dss = Client()
 
         self.cluster.connect()

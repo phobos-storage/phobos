@@ -765,7 +765,7 @@ class DeviceAddTest(BasicExecutionTest):
         """Test adding directories. Simple case."""
         flist = []
         for _ in range(5):
-            file = tempfile.TemporaryDirectory() # pylint: disable=consider-using-with
+            file = tempfile.TemporaryDirectory()
             self.pho_execute(['-v', 'dir', 'add', file.name])
             flist.append(file)
 
@@ -777,9 +777,9 @@ class DeviceAddTest(BasicExecutionTest):
         """Test adding a directory with tags."""
         with tempfile.TemporaryDirectory() as tmp_path:
             self.pho_execute(['dir', 'add', tmp_path, '--tags',
-                             'tag-foo,tag-bar'])
+                              'tag-foo,tag-bar'])
             output, _ = self.pho_execute_capture(['dir', 'list', '-o', 'all',
-                                                 tmp_path])
+                                                  tmp_path])
             self.assertIn("['tag-foo', 'tag-bar']", output)
 
     def test_dir_ranking(self):
@@ -802,7 +802,7 @@ class DeviceAddTest(BasicExecutionTest):
 
             # Check inserted media
             output, _ = self.pho_execute_capture(['dir', 'list', '--output',
-                                                 'tags', tmp_path])
+                                                  'tags', tmp_path])
             self.assertEqual(output.strip(), "['tag-baz']")
 
             # Update media
@@ -810,7 +810,7 @@ class DeviceAddTest(BasicExecutionTest):
 
             # Check updated media
             output, _ = self.pho_execute_capture(['dir', 'list', '--output',
-                                                 'tags', tmp_path])
+                                                  'tags', tmp_path])
             self.assertEqual(output.strip(), "[]")
 
     def test_dir_add_missing(self):
@@ -835,7 +835,7 @@ class DeviceAddTest(BasicExecutionTest):
              tempfile.TemporaryDirectory() as file2:
 
             self.pho_execute(['-v', 'dir', 'add', file1, '/tmp/notfileAA',
-                             file2], code=errno.ENOENT)
+                              file2], code=errno.ENOENT)
             output, _ = self.pho_execute_capture(['dir', 'list'])
             self.assertIn(file1, output)
             self.assertNotIn('/tmp/notfileAA', output)
