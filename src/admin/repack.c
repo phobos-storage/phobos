@@ -260,17 +260,16 @@ static int _repack_release_media(struct admin_handle *adm,
                                  bool target_allocated,
                                  const struct pho_id *allocated,
                                  const struct pho_io_descr *iod_target,
-                                 struct extent *ext_res,
-                                 int ext_cnt_done)
+                                 ssize_t size_written,
+                                 int nb_extents_written)
 {
     if (!target_allocated)
         return _send_and_recv_release(adm, source, iod_source, 3,
                                       NULL, NULL, 0, 0);
 
     return _send_and_recv_release(adm, source, iod_source, 3, allocated,
-                                  iod_target,
-                                  _sum_extent_size(ext_res, ext_cnt_done),
-                                  ext_cnt_done);
+                                  iod_target, size_written,
+                                  nb_extents_written);
 }
 
 static int _build_new_extent(const struct pho_id *target,
@@ -558,8 +557,15 @@ static int _repack_target_check(struct admin_handle *adm,
 }
 
 /* Copy each extent of the source medium to the target medium, inserting
- * the new extents in the DSS and collecting their uuids: ext_cnt_done
- * counts the extents actually copied when the loop is interrupted.
+ * the new extents in the DSS, collecting the indices of the copied
+ * extents in copied_idx (next to their uuids in new_ext_uuids) and
+ * summing their size in size_copied. A read failure on one extent does
+ * not stop the pass: on a tape with a bad spot, the extents written
+ * after it are generally readable, so the pass keeps going and returns
+ * the first error code once the whole tape was walked. Any other
+ * failure stops the pass: a build or insert failure does not come from
+ * the extent data, and an error on the target side of the copy leaves
+ * the target unusable, as the LRS marks it failed at the release.
  */
 static int _repack_copy_extents(struct admin_handle *adm,
                                 struct io_adapter_module *ioa,
@@ -568,12 +574,14 @@ static int _repack_copy_extents(struct admin_handle *adm,
                                 struct pho_io_descr *iod_target,
                                 const struct pho_id *allocated,
                                 GArray *new_ext_uuids,
-                                int *ext_cnt_done)
+                                GArray *copied_idx,
+                                ssize_t *size_copied)
 {
-    int rc = 0;
+    int first_rc = 0;
+    int rc;
     int i;
 
-    for (i = 0; i < ext_cnt; ++i, ++(*ext_cnt_done)) {
+    for (i = 0; i < ext_cnt; ++i) {
         struct pho_attrs layout_attr_names;
         struct extent ext_new = {0};
 
@@ -582,7 +590,11 @@ static int _repack_copy_extents(struct admin_handle *adm,
         if (rc) {
             pho_error(rc, "Failed to build the extent replacing '%s'",
                       ext_res[i].uuid);
-            return rc;
+            free(ext_new.uuid);
+            pho_attrs_free(&ext_new.info);
+            if (!first_rc)
+                first_rc = rc;
+            break;
         }
 
         /* Get the names of the layout-specific attributes of the extent
@@ -595,8 +607,11 @@ static int _repack_copy_extents(struct admin_handle *adm,
         if (rc) {
             pho_error(rc, "Failed to get the layout-specific attributes of "
                       "extent '%s'", ext_res[i].uuid);
+            free(ext_new.uuid);
             pho_attrs_free(&ext_new.info);
-            return rc;
+            if (!first_rc)
+                first_rc = rc;
+            continue;
         }
 
         rc = copy_extent(ioa, iod_source, ioa, iod_target, PHO_RSC_TAPE,
@@ -605,8 +620,18 @@ static int _repack_copy_extents(struct admin_handle *adm,
         if (rc) {
             pho_error(rc, "Failed to copy extent '%s'", ext_res[i].uuid);
             free(ext_new.address.buff);
+            free(ext_new.uuid);
             pho_attrs_free(&ext_new.info);
-            return rc;
+            if (!first_rc)
+                first_rc = rc;
+            /* An error on the target side is reported at the release and
+             * marks the target failed: migrating the copied extents to it
+             * would make them unreadable, and writing more of them is
+             * pointless, so stop the pass.
+             */
+            if (iod_target->iod_rc)
+                break;
+            continue;
         }
 
         rc = dss_extent_insert(&adm->dss, &ext_new, 1, DSS_SET_INSERT);
@@ -614,34 +639,48 @@ static int _repack_copy_extents(struct admin_handle *adm,
             pho_error(rc, "Failed to add extent '%s' information in DSS",
                       ext_res[i].uuid);
             free(ext_new.address.buff);
+            free(ext_new.uuid);
             pho_attrs_free(&ext_new.info);
-            return rc;
+            if (!first_rc)
+                first_rc = rc;
+            break;
         }
 
+        g_array_append_val(copied_idx, i);
         g_array_append_val(new_ext_uuids, ext_new.uuid);
+        *size_copied += ext_new.size;
 
         free(ext_new.address.buff);
         pho_attrs_free(&ext_new.info);
     }
 
-    return rc;
+    return first_rc;
 }
 
-/* Database update: swap each old extent of the source medium for the new
- * extent copied on the target medium: ext_cnt_migrated counts the extents
+/* Database update: swap each old extent of the source medium that was
+ * copied for the new extent on the target medium: copied_idx holds the
+ * indices in ext_res of the copied extents, in copy order, next to
+ * their new uuids in new_ext_uuids. ext_cnt_migrated counts the extents
  * already migrated when the update is interrupted.
  */
 static int _repack_migrate_extents(struct admin_handle *adm,
-                                   struct extent *ext_res, int ext_cnt_done,
+                                   struct extent *ext_res,
+                                   GArray *copied_idx,
                                    GArray *new_ext_uuids,
                                    int *ext_cnt_migrated)
 {
     int rc;
-    int i;
+    int j;
 
-    for (i = 0; i < ext_cnt_done; ++i) {
-        rc = dss_update_extent_migrate(&adm->dss, ext_res[i].uuid,
-                                       g_array_index(new_ext_uuids, char *, i));
+    if (new_ext_uuids == NULL)
+        return 0;
+
+    for (j = 0; j < (int)new_ext_uuids->len; ++j) {
+        rc = dss_update_extent_migrate(&adm->dss,
+                                       ext_res[g_array_index(copied_idx,
+                                                             int, j)].uuid,
+                                       g_array_index(new_ext_uuids,
+                                                     char *, j));
         if (rc)
             LOG_RETURN(rc, "Failed to update layouts in DSS");
 
@@ -684,12 +723,14 @@ int phobos_admin_repack(struct admin_handle *adm, const struct pho_id *source,
     bool source_locked = false;
     ssize_t target_spc_needed;
     bool release_done = false;
+    GArray *copied_idx = NULL;
     int ext_cnt_migrated = 0;
     struct pho_id allocated;
-    int ext_cnt_done = 0;
+    ssize_t size_copied = 0;
     ssize_t total_size;
     int avoid_cnt = 0;
     int ext_cnt = 0;
+    int copy_rc = 0;
     int rc2;
     int rc;
 
@@ -805,13 +846,41 @@ int phobos_admin_repack(struct admin_handle *adm, const struct pho_id *source,
     target_allocated = true;
 
     new_ext_uuids = g_array_new(FALSE, TRUE, sizeof(ext_res[0].uuid));
+    copied_idx = g_array_new(FALSE, TRUE, sizeof(int));
 
-    rc = _repack_copy_extents(adm, ioa, ext_res, ext_cnt, &iod_source,
-                              &iod_target, &allocated, new_ext_uuids,
-                              &ext_cnt_done);
+    /* A partial copy failure does not interrupt the repack here: the
+     * copied extents are migrated below, the failed ones stay on the
+     * source medium, and the error is reported before the release.
+     */
+    copy_rc = _repack_copy_extents(adm, ioa, ext_res, ext_cnt, &iod_source,
+                                   &iod_target, &allocated, new_ext_uuids,
+                                   copied_idx, &size_copied);
 
-    if (rc)
-        LOG_GOTO(free_all, rc, "Error encountered, repack is interrupted");
+    /* Report the outcome of the copy pass now: a failure of the release
+     * or of the migration below would hide it otherwise. The extents
+     * that could not be copied are already named by their own error
+     * above, only count them here.
+     */
+    if (copy_rc) {
+        if (iod_target.iod_rc) {
+            /* Nothing must be migrated to a target the LRS will mark
+             * failed: migrating the copied extents to it would make them
+             * unreadable. Orphan the new extents and keep the layouts on
+             * the source medium, a retry copies everything again.
+             */
+            pho_error(copy_rc, "Repack of "FMT_PHO_ID" interrupted by an "
+                      "error on the target medium: no extent was migrated, "
+                      "they all remain on the source medium",
+                      PHO_ID(*source));
+            rc = copy_rc;
+            goto free_all;
+        }
+
+        pho_error(copy_rc, "Repack of "FMT_PHO_ID" incomplete: %d of %d "
+                  "extent(s) could not be copied and remain on the source "
+                  "medium", PHO_ID(*source),
+                  ext_cnt - (int)new_ext_uuids->len, ext_cnt);
+    }
 
 release:
     /* Definitive release of the allocated media, without unlocking the
@@ -819,13 +888,13 @@ release:
      */
     release_done = true;
     rc = _repack_release_media(adm, source, &iod_source, target_allocated,
-                               &allocated, &iod_target, ext_res,
-                               ext_cnt_done);
+                               &allocated, &iod_target, size_copied,
+                               new_ext_uuids ? (int)new_ext_uuids->len : 0);
     if (rc)
         LOG_GOTO(free_all, rc, "Failed to release media after repack");
 
-    rc = _repack_migrate_extents(adm, ext_res, ext_cnt_done, new_ext_uuids,
-                                 &ext_cnt_migrated);
+    rc = _repack_migrate_extents(adm, ext_res, copied_idx,
+                                 new_ext_uuids, &ext_cnt_migrated);
     if (rc)
         goto free_all;
 
@@ -836,6 +905,11 @@ release:
     if (new_ext_uuids) {
         g_array_free(new_ext_uuids, TRUE);
         new_ext_uuids = NULL;
+    }
+
+    if (copy_rc) {
+        rc = copy_rc;
+        goto free_all;
     }
 
     /* The source stays administratively locked during the format: only a
@@ -879,7 +953,9 @@ free_all:
     if (source_allocated && !release_done) {
         rc2 = _repack_release_media(adm, source, &iod_source,
                                     target_allocated, &allocated,
-                                    &iod_target, ext_res, ext_cnt_done);
+                                    &iod_target, size_copied,
+                                    new_ext_uuids ?
+                                        (int)new_ext_uuids->len : 0);
         if (rc2)
             pho_error(rc2, "Failed to release "FMT_PHO_ID" after repack "
                       "error: the state of its LRS allocation is "
@@ -900,6 +976,8 @@ free_all:
 
     if (new_ext_uuids)
         g_array_free(new_ext_uuids, TRUE);
+    if (copied_idx)
+        g_array_free(copied_idx, TRUE);
     free(loc_target.root_path);
     free(loc_source.root_path);
     free(avoid_media);

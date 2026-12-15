@@ -466,6 +466,9 @@ void update_io_size(struct pho_io_descr *iod, size_t *io_size);
  *                              attributes to copy, provided by the layout
  *                              module of the extent (ignored if NULL).
  *
+ * On failure, each I/O descriptor records in iod_rc the error of its
+ * own side, so the caller can tell which medium of the copy failed.
+ *
  * \return 0 on success, negative error code on failure.
  */
 int copy_extent(struct io_adapter_module *ioa_source,
