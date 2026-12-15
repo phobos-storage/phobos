@@ -20,17 +20,21 @@
  *  along with Phobos. If not, see <http://www.gnu.org/licenses/>.
  */
 /**
- * \brief  Tests for dss_object_move function
+ * \brief  Tests for the functions moving object versions between the object
+ *         and deprecated_object tables
  */
 
 /* phobos stuff */
 #include "test_setup.h"
+#include "pho_common.h"
 #include "pho_dss.h"
 #include "pho_dss_wrapper.h"
 #include "pho_types.h"
 
 /* standard stuff */
 #include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 /* cmocka stuff */
@@ -260,6 +264,161 @@ static int dom_simple_already_exist_teardown(void **state)
     return 0;
 }
 
+/* dom_create_overwrite_rollback and dom_overwrite_atomic */
+
+/* the number of versions \p version of \p oid, live or deprecated */
+static int count_versions(struct dss_handle *handle, const char *oid,
+                          int version, bool deprecated)
+{
+    struct object_info *obj_res;
+    struct dss_filter filter;
+    int obj_cnt;
+    int rc;
+
+    rc = dss_filter_build(&filter,
+                          "{\"$AND\": ["
+                          "  {\"DSS::OBJ::oid\": \"%s\"},"
+                          "  {\"DSS::OBJ::version\": %d}"
+                          "]}", oid, version);
+    assert_return_code(rc, -rc);
+
+    if (deprecated)
+        rc = dss_deprecated_object_get(handle, &filter, &obj_res, &obj_cnt,
+                                       NULL);
+    else
+        rc = dss_object_get(handle, &filter, &obj_res, &obj_cnt, NULL);
+    dss_filter_free(&filter);
+    assert_return_code(rc, -rc);
+    dss_res_free(obj_res, obj_cnt);
+
+    return obj_cnt;
+}
+
+/* the number of copies of version \p version of \p uuid */
+static int count_copies(struct dss_handle *handle, const char *uuid,
+                        int version)
+{
+    struct copy_info *copy_res;
+    struct dss_filter filter;
+    int copy_cnt;
+    int rc;
+
+    rc = dss_filter_build(&filter,
+                          "{\"$AND\": ["
+                          "  {\"DSS::COPY::object_uuid\": \"%s\"},"
+                          "  {\"DSS::COPY::version\": \"%d\"}"
+                          "]}", uuid, version);
+    assert_return_code(rc, -rc);
+
+    rc = dss_copy_get(handle, &filter, &copy_res, &copy_cnt, NULL);
+    dss_filter_free(&filter);
+    assert_return_code(rc, -rc);
+    dss_res_free(copy_res, copy_cnt);
+
+    return copy_cnt;
+}
+
+static void fill_version(struct object_info *obj, struct copy_info *copy,
+                         const char *oid, char *uuid, int version)
+{
+    memset(obj, 0, sizeof(*obj));
+    obj->oid = oid;
+    obj->uuid = uuid;
+    obj->version = version;
+    obj->user_md = "{}";
+    gettimeofday(&obj->creation_time, NULL);
+
+    memset(copy, 0, sizeof(*copy));
+    copy->object_uuid = uuid;
+    copy->version = version;
+    copy->copy_name = "source";
+    copy->copy_status = PHO_COPY_STATUS_INCOMPLETE;
+    copy->creation_time = obj->creation_time;
+}
+
+static void dom_create_overwrite_rollback(void **state)
+{
+    struct dss_handle *handle = (struct dss_handle *)*state;
+    const char *oid = "object_lifecycle";
+    char *uuid = generate_uuid();
+    struct object_info v1, v2;
+    struct copy_info c1, c2;
+    int rc;
+
+    fill_version(&v1, &c1, oid, uuid, 1);
+    fill_version(&v2, &c2, oid, uuid, 2);
+
+    /* create: the first version and its copy */
+    rc = dss_object_create(handle, &v1, &c1);
+    assert_return_code(rc, -rc);
+    assert_int_equal(count_versions(handle, oid, 1, false), 1);
+    assert_int_equal(count_copies(handle, uuid, 1), 1);
+
+    /* a second create of the oid fails and changes nothing */
+    rc = dss_object_create(handle, &v1, &c1);
+    assert_int_equal(rc, -EEXIST);
+    assert_int_equal(count_copies(handle, uuid, 1), 1);
+
+    /* overwrite: the first version is deprecated, the second is live */
+    rc = dss_object_overwrite(handle, &v2, &c2);
+    assert_return_code(rc, -rc);
+    assert_int_equal(count_versions(handle, oid, 1, false), 0);
+    assert_int_equal(count_versions(handle, oid, 1, true), 1);
+    assert_int_equal(count_versions(handle, oid, 2, false), 1);
+    assert_int_equal(count_copies(handle, uuid, 2), 1);
+
+    /* rollback of the overwrite: the first version is live again */
+    rc = dss_object_rollback(handle, &v2, &c2, &v1);
+    assert_return_code(rc, -rc);
+    assert_int_equal(count_versions(handle, oid, 2, false), 0);
+    assert_int_equal(count_copies(handle, uuid, 2), 0);
+    assert_int_equal(count_versions(handle, oid, 1, true), 0);
+    assert_int_equal(count_versions(handle, oid, 1, false), 1);
+    assert_int_equal(count_copies(handle, uuid, 1), 1);
+
+    /* rollback of the creation: nothing is left */
+    rc = dss_object_rollback(handle, &v1, &c1, NULL);
+    assert_return_code(rc, -rc);
+    assert_int_equal(count_versions(handle, oid, 1, false), 0);
+    assert_int_equal(count_copies(handle, uuid, 1), 0);
+
+    free(uuid);
+}
+
+static void dom_overwrite_atomic(void **state)
+{
+    struct dss_handle *handle = (struct dss_handle *)*state;
+    const char *oid = "object_atomic";
+    char *uuid = generate_uuid();
+    struct object_info v1, v2;
+    struct copy_info c1, c2;
+    int rc;
+
+    fill_version(&v1, &c1, oid, uuid, 1);
+    fill_version(&v2, &c2, oid, uuid, 2);
+
+    rc = dss_object_create(handle, &v1, &c1);
+    assert_return_code(rc, -rc);
+
+    /* the copy of the second version already exists, so the overwrite
+     * fails and the first version stays live
+     */
+    rc = dss_copy_insert(handle, &c2, 1, DSS_SET_FULL_INSERT);
+    assert_return_code(rc, -rc);
+
+    rc = dss_object_overwrite(handle, &v2, &c2);
+    assert_int_equal(rc, -EEXIST);
+    assert_int_equal(count_versions(handle, oid, 1, false), 1);
+    assert_int_equal(count_versions(handle, oid, 1, true), 0);
+    assert_int_equal(count_versions(handle, oid, 2, false), 0);
+
+    rc = dss_copy_delete(handle, &c2, 1);
+    assert_return_code(rc, -rc);
+    rc = dss_object_rollback(handle, &v1, &c1, NULL);
+    assert_return_code(rc, -rc);
+
+    free(uuid);
+}
 
 int main(void)
 {
@@ -271,6 +430,8 @@ int main(void)
         cmocka_unit_test_setup_teardown(dom_simple_already_exist,
                                         dom_simple_setup,
                                         dom_simple_already_exist_teardown),
+        cmocka_unit_test(dom_create_overwrite_rollback),
+        cmocka_unit_test(dom_overwrite_atomic),
     };
 
     pho_context_init();

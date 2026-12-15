@@ -40,6 +40,7 @@
 #include "dss_utils.h"
 #include "filters.h"
 #include "logs.h"
+#include "resources.h"
 
 int dss_get_usable_devices(struct dss_handle *hdl, const enum rsc_family family,
                            const char *host, struct dev_info **dev_ls,
@@ -567,6 +568,79 @@ free_oid_list:
 }
 
 /**
+ * Insert \p new_obj and its copy \p new_copy in one transaction, after moving
+ * the current version of the oid to "deprecated_object" if
+ * \p deprecate_current is set.
+ */
+static int object_insert_with_copy(struct dss_handle *handle,
+                                   struct object_info *new_obj,
+                                   struct copy_info *new_copy,
+                                   bool deprecate_current)
+{
+    PGconn *conn = handle->dh_conn;
+    GString *request;
+    GString *oid_list;
+    int rc;
+
+    ENTRY;
+
+    if (conn == NULL)
+        LOG_RETURN(-EINVAL, "No DSS connection");
+
+    oid_list = g_string_new(NULL);
+    request = g_string_new("BEGIN;");
+
+    if (deprecate_current) {
+        rc = prepare_oid_list(conn, oid_list, new_obj, 1);
+        if (rc)
+            LOG_GOTO(out_free, rc, "OID list could not be built");
+
+        /* Deprecate the current version in the same transaction */
+        g_string_append_printf(request,
+                               "WITH moved_object AS"
+                               " (DELETE FROM object WHERE %s RETURNING"
+                               "  oid, object_uuid, version, user_md,"
+                               "  creation_time, _grouping, size)"
+                               " INSERT INTO deprecated_object"
+                               "  (oid, object_uuid, version, user_md,"
+                               "   creation_time, _grouping, size)"
+                               " SELECT * FROM moved_object;",
+                               oid_list->str);
+    }
+
+    rc = get_insert_query(DSS_OBJECT, conn, new_obj, 1, INSERT_FULL_OBJECT,
+                          request);
+    if (rc)
+        LOG_GOTO(out_free, rc, "Object insert query could not be built");
+
+    rc = get_insert_query(DSS_COPY, conn, new_copy, 1, INSERT_FULL_OBJECT,
+                          request);
+    if (rc)
+        LOG_GOTO(out_free, rc, "Copy insert query could not be built");
+
+    rc = execute_and_commit_or_rollback(conn, request, NULL, PGRES_COMMAND_OK);
+
+out_free:
+    g_string_free(request, true);
+    g_string_free(oid_list, true);
+
+    return rc;
+}
+
+int dss_object_create(struct dss_handle *handle, struct object_info *new_obj,
+                      struct copy_info *new_copy)
+{
+    return object_insert_with_copy(handle, new_obj, new_copy, false);
+}
+
+int dss_object_overwrite(struct dss_handle *handle,
+                         struct object_info *new_obj,
+                         struct copy_info *new_copy)
+{
+    return object_insert_with_copy(handle, new_obj, new_copy, true);
+}
+
+/**
  * Create a list of conditions to select \p obj_cnt deprecated entries.
  * Only the uuid and version of each object in \p obj_list is used.
  */
@@ -633,6 +707,55 @@ int dss_move_deprecated_to_object(struct dss_handle *handle,
 
 free_oid_list:
     g_string_free(oid_list, true);
+
+    return rc;
+}
+
+int dss_object_rollback(struct dss_handle *handle, struct object_info *obj,
+                        struct copy_info *copy, struct object_info *prev_obj)
+{
+    PGconn *conn = handle->dh_conn;
+    GString *request;
+    GString *prev_list;
+    int rc;
+
+    ENTRY;
+
+    if (conn == NULL)
+        LOG_RETURN(-EINVAL, "No DSS connection");
+
+    prev_list = g_string_new(NULL);
+    request = g_string_new("BEGIN;");
+
+    rc = get_delete_query(DSS_COPY, conn, copy, 1, request);
+    if (rc)
+        LOG_GOTO(out_free, rc, "Copy delete query could not be built");
+
+    rc = get_delete_query(DSS_OBJECT, conn, obj, 1, request);
+    if (rc)
+        LOG_GOTO(out_free, rc, "Object delete query could not be built");
+
+    if (prev_obj) {
+        rc = prepare_uuid_version_list(conn, prev_list, prev_obj, 1);
+        if (rc)
+            LOG_GOTO(out_free, rc, "UUID list could not be built");
+
+        g_string_append_printf(request,
+                               "WITH risen_object AS"
+                               " (DELETE FROM deprecated_object WHERE %s"
+                               "  RETURNING oid, object_uuid, version,"
+                               "  user_md, creation_time, _grouping, size)"
+                               " INSERT INTO object (oid, object_uuid, version,"
+                               "  user_md, creation_time, _grouping, size)"
+                               " SELECT * FROM risen_object;",
+                               prev_list->str);
+    }
+
+    rc = execute_and_commit_or_rollback(conn, request, NULL, PGRES_COMMAND_OK);
+
+out_free:
+    g_string_free(request, true);
+    g_string_free(prev_list, true);
 
     return rc;
 }
