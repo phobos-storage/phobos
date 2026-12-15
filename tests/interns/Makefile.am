@@ -58,6 +58,7 @@ check_PROGRAMS=test_attrs \
                test_dss_medium_locate \
                test_dss_media_gc_stats \
                test_dss_object_move \
+               test_dss_utils \
                test_io \
                test_layout_module \
                test_ldm \
@@ -150,6 +151,10 @@ test_dss_media_gc_stats_CFLAGS=$(AM_CFLAGS) -I$(TO_SRC)/core/dss \
 test_dss_object_move_SOURCES=test_dss_object_move.c
 test_dss_object_move_LDADD=$(ADMIN_LIB) $(TESTS_LIB) $(TESTS_LIB_DEPS)
 test_dss_object_move_CFLAGS=$(AM_CFLAGS) $(TESTS_LIB_INCLUDES)
+
+test_dss_utils_SOURCES=test_dss_utils.c
+test_dss_utils_LDADD=$(CORE_LIB)
+test_dss_utils_CFLAGS=$(AM_CFLAGS) -I$(TO_SRC)/core/dss $(LIBPQ_CFLAGS)
 
 test_io_SOURCES=test_io.c
 test_io_LDADD=$(IO_POSIX_LIB) $(TESTS_LIB) $(TESTS_LIB_DEPS)

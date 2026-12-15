@@ -63,13 +63,14 @@ function cleanup
     cleanup_test_dirs
 }
 
-# Run phobos dir list under GDB with a breakpoint on
+# Run phobos object list under GDB with a breakpoint on
 # phobos_construct_obj_filter().
-# When the breakpoint hits, stop the DB so the PQexec fails and the
+# When the breakpoint hits, trigger the DB outage so the PQexec fails and the
 # retry loop kicks in, then continue execution.
 function run_with_db_outage_on_phobos_construct_obj_filter
 {
     local cmd_return_code_file=$1
+    local db_outage_cmd=$2
 
     (
         tmp_gdb_script=$(mktemp -p ${DIR_TEST_IN} gdb_script.XXXXXX)
@@ -78,7 +79,7 @@ function run_with_db_outage_on_phobos_construct_obj_filter
 set breakpoint pending on
 break phobos_construct_obj_filter
 commands
-shell systemctl stop ${PG_SERVICE}
+shell ${db_outage_cmd}
 shell touch ${FLAG_FILE}
 continue
 end
@@ -94,18 +95,20 @@ EOF
     )
 }
 
-# Run a phobos dir list with a DB outage triggered at
+# Run a phobos object list with a DB outage triggered at
 # phobos_construct_obj_filter() time.
 # The DB is down for DOWN_TIME seconds, then restarted.
 function run_with_outage_on_phobos_construct_obj_filter
 {
-    local down_time=$1
-    local out_file=$2
-    local rc_file=$3
+    local db_outage_cmd=$1
+    local down_time=$2
+    local out_file=$3
+    local rc_file=$4
 
     rm -f "${out_file}"
 
-    run_with_db_outage_on_phobos_construct_obj_filter ${rc_file} > "${out_file}" 2>&1 &
+    run_with_db_outage_on_phobos_construct_obj_filter ${rc_file} \
+        "${db_outage_cmd}" > "${out_file}" 2>&1 &
     local phobos_pid=$!
 
     # Wait for the DB to be stopped (GDB breakpoint hit)
@@ -123,16 +126,18 @@ function run_with_outage_on_phobos_construct_obj_filter
     wait ${phobos_pid}
 }
 
-function test_retry_succeeds_when_outage_within_budget
+function check_list_succeeds_after_outage
 {
-    local out_file="$DIR_TEST_OUT/out_success"
-    local rc_file="$DIR_TEST_OUT/rc_success"
+    local db_outage_cmd=$1
+    local out_file=$2
+    local rc_file=$3
 
     # Set a retry budget of 8 s (allows retries: 1+2+4 = 7 <= 8)
     export PHOBOS_DSS_retry_max_seconds=8
 
     # DB down for 3 s, well within the 8 s budget
-    run_with_outage_on_phobos_construct_obj_filter 3 "${out_file}" "${rc_file}"
+    run_with_outage_on_phobos_construct_obj_filter \
+        "${db_outage_cmd}" 3 "${out_file}" "${rc_file}"
 
     local RC=$(cat ${rc_file})
     if [[ "$RC" != "0" ]]; then
@@ -148,6 +153,26 @@ function test_retry_succeeds_when_outage_within_budget
     return 0
 }
 
+function test_retry_succeeds_when_outage_within_budget
+{
+    check_list_succeeds_after_outage "systemctl stop ${PG_SERVICE}" \
+        "$DIR_TEST_OUT/out_success" "$DIR_TEST_OUT/rc_success"
+
+    return 0
+}
+
+function test_conn_loss_retry_succeeds_when_outage_within_budget
+{
+    # SIGKILL prevents PostgreSQL from sending an ErrorResponse with a
+    # SQLSTATE, exercising the client-side connection loss classification.
+    check_list_succeeds_after_outage \
+        "systemctl kill -s SIGKILL ${PG_SERVICE}; sleep 1" \
+        "$DIR_TEST_OUT/out_conn_loss_success" \
+        "$DIR_TEST_OUT/rc_conn_loss_success"
+
+    return 0
+}
+
 function test_retry_fails_when_outage_exceeds_budget
 {
     local out_file="${DIR_TEST_OUT}/out_failure"
@@ -159,7 +184,8 @@ function test_retry_fails_when_outage_exceeds_budget
     # No dir needed: the command should fail before returning results
 
     # DB down for 10 s, exceeding the 4 s budget
-    run_with_outage_on_phobos_construct_obj_filter 10 "${out_file}" "${rc_file}"
+    run_with_outage_on_phobos_construct_obj_filter \
+        "systemctl stop ${PG_SERVICE}" 10 "${out_file}" "${rc_file}"
 
     local RC=$(cat ${rc_file})
     if [[ "$RC" == "0" ]]; then
@@ -172,5 +198,6 @@ function test_retry_fails_when_outage_exceeds_budget
 
 TEST_SETUP=setup
 TESTS=(test_retry_succeeds_when_outage_within_budget \
+       test_conn_loss_retry_succeeds_when_outage_within_budget \
        test_retry_fails_when_outage_exceeds_budget)
 TEST_CLEANUP=cleanup

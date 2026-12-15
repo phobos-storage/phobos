@@ -78,12 +78,17 @@ int execute(PGconn *conn, const char *request, PGresult **res,
 
     while (true) {
         int remaining = delay;
+        const char *err_msg;
 
         *res = PQexec(conn, request);
         if (PQresultStatus(*res) == tested)
             return 0;
 
-        rc = psql_state2errno(*res);
+        rc = psql_state2errno(conn, *res);
+
+        err_msg = PQresultErrorField(*res, PG_DIAG_MESSAGE_PRIMARY);
+        if (err_msg == NULL)
+            err_msg = PQerrorMessage(conn);
 
         /* Only retry transient errors (mapped to -ECOMM by the catch-all
          * in psql_state2errno: connection loss, serialization failure,
@@ -91,17 +96,14 @@ int execute(PGconn *conn, const char *request, PGresult **res,
          * unique constraint, -EINVAL, -ENOLCK) cannot succeed on retry.
          */
         if (rc != -ECOMM)
-            LOG_RETURN(rc, "Request failed: %s",
-                       PQresultErrorField(*res, PG_DIAG_MESSAGE_PRIMARY));
+            LOG_RETURN(rc, "Request failed: %s", err_msg);
 
         if (max_budget <= 0)
-            LOG_RETURN(rc, "Request failed: %s",
-                       PQresultErrorField(*res, PG_DIAG_MESSAGE_PRIMARY));
+            LOG_RETURN(rc, "Request failed: %s", err_msg);
 
         if (elapsed + delay > max_budget)
             LOG_RETURN(rc, "Request failed after %d s of retry: %s",
-                       elapsed,
-                       PQresultErrorField(*res, PG_DIAG_MESSAGE_PRIMARY));
+                       elapsed, err_msg);
 
         pho_warn("Request failed (rc=%d), retrying in %d s", rc, delay);
 
@@ -139,13 +141,47 @@ int execute(PGconn *conn, const char *request, PGresult **res,
     }
 }
 
-int psql_state2errno(const PGresult *res)
+int psql_state2errno(PGconn *conn, const PGresult *res)
 {
-    char *sqlstate = PQresultErrorField(res, PG_DIAG_SQLSTATE);
+    char *sqlstate;
     int i;
 
-    if (sqlstate == NULL)
-        return 0;
+    /*
+     * PQexec returns a NULL result both when the connection is lost and on
+     * client-side failures that leave the connection usable (e.g. libpq out
+     * of memory). Only connection loss is transient and worth retrying, so
+     * check PQstatus(conn) instead of assuming all NULL results are lost
+     * connections. Reporting 0 here would make execute() return a silent
+     * success with zero rows for the failed query.
+     */
+    if (res == NULL)
+        return PQstatus(conn) == CONNECTION_BAD ? -ECOMM : -EIO;
+
+    sqlstate = PQresultErrorField(res, PG_DIAG_SQLSTATE);
+
+    /*
+     * Error results with no SQLSTATE are generated client-side by libpq,
+     * either when the connection dies during a request (e.g. "server closed
+     * the connection unexpectedly") or on client-side failures (e.g. out of
+     * memory, unparseable response). Reporting 0 would make execute() return
+     * a silent success with an empty result for the failed query: classify
+     * connection loss as transient (-ECOMM, retried once the connection is
+     * re-established) and other client-side failures as non-retryable
+     * (-EIO). Results carrying no SQLSTATE but no error status either
+     * (unexpected success status, empty query) keep the historical 0.
+     */
+    if (sqlstate == NULL) {
+        switch (PQresultStatus(res)) {
+        case PGRES_FATAL_ERROR:
+        case PGRES_BAD_RESPONSE:
+            if (PQstatus(conn) == CONNECTION_BAD)
+                return -ECOMM;
+
+            return -EIO;
+        default:
+            return 0;
+        }
+    }
 
     for (i = 0; i < ARRAY_SIZE(sqlerr_map); i++) {
         const char *pfx = sqlerr_map[i].smi_prefix;
@@ -169,15 +205,20 @@ int execute_and_commit_or_rollback(PGconn *conn, GString *request,
     } else {
         rc = execute(conn, request->str, &tmp_res, tested);
         PQclear(tmp_res);
+        tmp_res = NULL;
     }
 
     if (rc) {
         if (res)
             PQclear(*res);
 
-        pho_info("Attempting to rollback after transaction failure");
+        if (PQstatus(conn) == CONNECTION_BAD) {
+            pho_info("Connection lost, rollback not needed");
+        } else {
+            pho_info("Attempting to rollback after transaction failure");
 
-        execute(conn, "ROLLBACK;", &tmp_res, PGRES_COMMAND_OK);
+            execute(conn, "ROLLBACK;", &tmp_res, PGRES_COMMAND_OK);
+        }
 
         goto cleanup;
     }

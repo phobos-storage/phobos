@@ -103,10 +103,15 @@ int execute(PGconn *conn, const char *request, PGresult **res,
 
 /**
  * Convert PostgreSQL status codes to meaningful errno values.
- * \param   res[in]         Failed query result descriptor
- * \return                  Negated errno value corresponding to the error
+ * \param   conn[in]        The connection to the database, used to classify
+ *                          results with no SQLSTATE: a lost connection maps
+ *                          to -ECOMM, a client-side failure to -EIO
+ * \param   res[in]         Failed query result descriptor, can be NULL
+ * \return                  Negated errno value corresponding to the error,
+ *                          or 0 for results with no SQLSTATE and no error
+ *                          status
  */
-int psql_state2errno(const PGresult *res);
+int psql_state2errno(PGconn *conn, const PGresult *res);
 
 /**
  * Execute a PSQL \p request, verify the result is as expected with \p tested,

@@ -17,6 +17,7 @@
    of the database schema version when connecting to the database, for all
    Phobos components (store client, admin CLI, phobosd and phobos_tlc). It
    defaults to true, keeping the verification enabled.
+ * DSS: classify connection-lost results as -ECOMM so they retry
 
 ## 3.5.0
  * WARNING: the db schema moves from 3.3 to 3.5 and a migration is needed
