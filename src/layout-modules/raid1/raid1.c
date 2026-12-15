@@ -536,9 +536,9 @@ static bool rebuilder_validate_media_read(struct pho_data_processor *proc,
     if (params->media_read == NULL)
         return true;
 
-    if (params->n_extents != 1)
-        return false;
-
+    /* n_extents is 1 here: phobos_copy_rebuild() rejects a media_read for
+     * any other number of extents.
+     */
     rebuilt_extent = extent_from_layout_idx(proc->src_layout->extents,
                                             proc->src_layout->ext_count,
                                             params->extents_idx[0]);

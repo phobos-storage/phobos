@@ -165,7 +165,7 @@ static size_t split_src_layout_n_extent(struct layout_info *layout,
 }
 
 /* Check if an index is in the extent list to rebuild */
-static bool layout_idx_in_extent_list(struct pho_data_processor *proc,
+static bool layout_idx_in_extent_list(const struct pho_data_processor *proc,
                                       size_t layout_idx)
 {
     const int *extents_idx = proc->xfer->xd_params.rebuild.extents_idx;
@@ -207,6 +207,13 @@ bool rebuilder_validate_extent_list(struct pho_data_processor *proc,
 
         for (int i = 0; i < n_extents_idx; i++) {
             if (extents_idx[i] < 0 || extents_idx[i] > max_layout_idx)
+                return false;
+
+            /* An extent to rebuild is damaged, not missing: it must be
+             * present in the layout.
+             */
+            if (extent_from_layout_idx(layout->extents, layout->ext_count,
+                                       extents_idx[i]) == NULL)
                 return false;
 
             if (extents_idx[i] >= first_layout_idx &&
@@ -718,6 +725,47 @@ static void raid_writer_rebuilder_build_allocation_req(
             avoid_idx++;
         }
     }
+
+    /* A targeted rebuild keeps writing to the medium of its previous
+     * extents, but never at the cost of the placement rules: a target that
+     * already holds an extent of the split to rebuild, or that does not
+     * match the family or library of the write, is dropped and the LRS
+     * picks a medium that complies with the avoid list above.
+     */
+    if (is_rebuilder(proc) && n_extents == 1 &&
+        proc->xfer->xd_params.rebuild.media_write != NULL) {
+        const struct pho_id *media_write =
+            proc->xfer->xd_params.rebuild.media_write;
+        bool target_breaks_placement = false;
+
+        for (i = 0; i < proc->src_layout->ext_count; i++) {
+            struct extent *extent = &proc->src_layout->extents[i];
+
+            if (extent_is_in_current_split(io_context, extent) &&
+                pho_id_equal(media_write, &extent->media)) {
+                target_breaks_placement = true;
+                break;
+            }
+        }
+
+        if (target_breaks_placement ||
+            put_params->family != media_write->family ||
+            (put_params->library != NULL &&
+             strcmp(put_params->library, media_write->library) != 0)) {
+            pho_warn("Rebuild target "FMT_PHO_ID" breaks the placement rules"
+                     " of the extent to rebuild, the LRS will pick another "
+                     "medium", PHO_ID(*media_write));
+        } else {
+            req->walloc->media[0]->target_med =
+                xmalloc(sizeof(*req->walloc->media[0]->target_med));
+            pho_resource_id__init(req->walloc->media[0]->target_med);
+            req->walloc->media[0]->target_med->family = media_write->family;
+            req->walloc->media[0]->target_med->name =
+                xstrdup(media_write->name);
+            req->walloc->media[0]->target_med->library =
+                xstrdup(media_write->library);
+        }
+    }
 }
 
 /* The older a ctime is, the higher its priority. */
@@ -895,19 +943,6 @@ static void raid_writer_set_extent_info(struct raid_io_context *io_context,
         raid_set_extent_info(&extents[i], medium[i], extent_idx + i, offset);
 }
 
-static bool extent_from_rebuild_list(const struct pho_data_processor *proc,
-                                     int idx)
-{
-    const struct pho_xfer_rebuild_params *params =
-        &proc->xfer->xd_params.rebuild;
-
-    for (size_t i = 0; i < params->n_extents; i++)
-        if (params->extents_idx[i] == idx)
-            return true;
-
-    return false;
-}
-
 static void raid_rebuilder_set_extent_info(struct pho_data_processor *proc,
                                            struct raid_io_context *io_context,
                                            pho_resp_write_elt_t **medium,
@@ -924,7 +959,7 @@ static void raid_rebuilder_set_extent_info(struct pho_data_processor *proc,
         bool rebuild_extent;
 
         if (proc->xfer->xd_params.rebuild.n_extents > 0)
-            rebuild_extent = extent_from_rebuild_list(proc, i);
+            rebuild_extent = layout_idx_in_extent_list(proc, i);
         else
             rebuild_extent = !extent_from_layout_idx(layout->extents,
                                                      layout->ext_count, i);

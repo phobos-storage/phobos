@@ -238,8 +238,10 @@ struct pho_xfer_copy_params {
  * REBUILD combines the PUT and GET parameters because it selects a copy and
  * rebuild some extents of this copy.
  *
- * If \p n_extents > 0, only the extent listed in \p extents_idx are rebuilt.
- * Otherwise, all missing extents are rebuilt.
+ * \p extents_idx and \p n_extents must be set together: when they are, only
+ * the extents listed in \p extents_idx are rebuilt, otherwise all the
+ * missing extents are. \p media_read and \p media_write are only supported
+ * when rebuilding a single extent.
  */
 struct pho_xfer_rebuild_params {
     struct pho_xfer_get_params get;  /**< Get parameters to use to rebuild */
@@ -251,6 +253,21 @@ struct pho_xfer_rebuild_params {
     size_t n_extents;
     const struct pho_id *media_read; /**< Media to read from. Only supported
                                        *  with a single extent in extents_idx.
+                                       *  Assigned with pho_id_dup(), freed by
+                                       *  pho_xfer_desc_clean().
+                                       */
+    const struct pho_id *media_write; /**< Media to write the rebuilt extent
+                                        *  to. Only supported with a single
+                                        *  extent in extents_idx. Ignored when
+                                        *  it conflicts with the placement
+                                        *  rules of the split to rebuild.
+                                        *  Assigned with pho_id_dup(), freed
+                                        *  by pho_xfer_desc_clean().
+                                        */
+    struct pho_id *media_written;    /**< Medium that received the rebuilt
+                                       *  extent, allocated by Phobos on
+                                       *  success and freed by
+                                       *  pho_xfer_desc_clean().
                                        */
 };
 

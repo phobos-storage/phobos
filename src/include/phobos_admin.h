@@ -290,6 +290,12 @@ int phobos_admin_format(struct admin_handle *adm, const struct pho_id *ids,
  * put allowed and not full) and large enough, and that it does not
  * already hold a copy of this data, unless \p ignore_layout_check is set.
  *
+ * The extents that could not be copied, e.g. because of a read error,
+ * are rebuilt from the other copies of their objects when \p auto_rebuild
+ * is set, so that the repack can still empty the source medium. The
+ * source medium is only formatted once no layout references an extent of
+ * it anymore.
+ *
  * \param[in]       adm             Admin module handle.
  * \param[in]       source          Source medium ID.
  * \param[in]       tags            Tags for the destination medium.
@@ -302,6 +308,11 @@ int phobos_admin_format(struct admin_handle *adm, const struct pho_id *ids,
  *                                  medium does not already hold a copy of
  *                                  the data of the source medium. Only
  *                                  allowed with an explicit \p target.
+ * \param[in]       auto_rebuild    Rebuild the extents that could not be
+ *                                  copied from the other copies of their
+ *                                  objects. When false, a copy failure
+ *                                  fails the repack and leaves the source
+ *                                  medium locked.
  *
  * \return                          0     on success,
  *                                 -errno on failure.
@@ -311,7 +322,7 @@ int phobos_admin_format(struct admin_handle *adm, const struct pho_id *ids,
 int phobos_admin_repack(struct admin_handle *adm, const struct pho_id *source,
                         struct string_array *tags,
                         const struct pho_id *target, bool empty,
-                        bool ignore_layout_check);
+                        bool ignore_layout_check, bool auto_rebuild);
 
 /*
  * Ping the lrs phobosd daemon to check if it is online or not.
@@ -779,17 +790,33 @@ int phobos_admin_stats(struct admin_handle *adm, const char *full_name,
                        const char *tags, char **stats);
 
 /**
- * Rebuild all the extents of a list of media.
+ * Rebuild all the extents of a list of media, writing the first rebuilt
+ * extents to \p target when it is not NULL.
  *
- * @param[in] adm      Valid admin handle
- * @param[in] med      The list of media to rebuild
- * @param[in] med_cnt  The number of media in \p med
+ * The rebuilt extents stay on the same medium as long as it has enough
+ * space and does not break the placement rules of their layouts: the
+ * target is ignored for an extent that cannot be written there. When the
+ * current medium is full and \p allow_fallback is true, the extent that
+ * did not fit is rebuilt on a medium chosen by the LRS, which becomes the
+ * current medium of the next extents. A failure on a single extent does
+ * not stop the operation: the other extents are still rebuilt and the
+ * first error is returned at the end.
+ *
+ * @param[in] adm             Valid admin handle
+ * @param[in] med             The list of media to rebuild
+ * @param[in] med_cnt         The number of media in \p med
+ * @param[in] target          The medium to write the first rebuilt extents
+ *                            to, NULL to let the LRS choose it
+ * @param[in] allow_fallback  Switch to another medium when the current one
+ *                            is full
  *
  * @return             0 on success,
  *                     negative POSIX error code on error
  */
-int phobos_admin_media_rebuild(struct admin_handle *adm, struct media_info *med,
-                               int med_cnt);
+int phobos_admin_media_rebuild(struct admin_handle *adm,
+                               struct media_info *med, int med_cnt,
+                               const struct pho_id *target,
+                               bool allow_fallback);
 
 /**
  * Refresh the garbage collection statistics of a list of media from the

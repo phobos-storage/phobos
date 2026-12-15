@@ -122,6 +122,18 @@ You can provide tags to define the target tape:
 phobos tape repack --tags repack_target 073200L6
 ```
 
+An extent that cannot be read does not stop the repack: the other extents
+are still copied, and the unreadable ones are rebuilt from the other copies
+of their objects, on the target tape when it still has room and on another
+tape otherwise. The source tape is only formatted once no object references
+any of its extents anymore: on failure, it stays locked and unformatted. To
+skip the rebuild, use the --no-rebuild option: the copied extents are then
+migrated, but the repack ends with an error, leaving the source tape locked
+and unformatted, for a manual rebuild and a retry:
+```
+phobos tape repack --no-rebuild 073200L6
+```
+
 The repack operation is available for tapes only. It holds the source and
 the target tapes at the same time, which requires at least two drives
 available to the phobosd: with a single drive, the target allocation now

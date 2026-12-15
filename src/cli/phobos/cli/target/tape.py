@@ -72,6 +72,12 @@ class TapeRepackOptHandler(ActionOptHandler):
                                  '--target does not already hold a copy of '
                                  'the data of the repacked tape. Only usable '
                                  'with --target.')
+        parser.add_argument('--no-rebuild', action='store_true',
+                            help='Do not rebuild the extents that could not '
+                                 'be read from the repacked tape. Without '
+                                 'this option, they are rebuilt from the '
+                                 'other copies of their objects, so the '
+                                 'repack can still succeed.')
         parser.add_argument('res', help='Tape to repack')
         parser.add_argument('-L', '--library',
                             help="Library containing the tape to repack")

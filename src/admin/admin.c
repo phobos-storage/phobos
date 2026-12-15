@@ -2759,12 +2759,15 @@ out_free:
     return rc;
 }
 
-int phobos_admin_media_rebuild(struct admin_handle *adm, struct media_info *med,
-                               int med_cnt)
+int phobos_admin_media_rebuild(struct admin_handle *adm,
+                               struct media_info *med, int med_cnt,
+                               const struct pho_id *target,
+                               bool allow_fallback)
 {
     struct layout_info *layouts;
     struct dss_filter filter;
     bool skipped = false;
+    int first_rc = 0;
     int n_layout;
     int rc = 0;
     int i;
@@ -2772,11 +2775,21 @@ int phobos_admin_media_rebuild(struct admin_handle *adm, struct media_info *med,
     for (i = 0; i < med_cnt; i++) {
         GPtrArray *extents_to_rebuild = NULL;
         struct rebuild_scheduler *sched;
+        struct pho_id write_med = {0};
+        bool has_write_med = false;
 
         if (med[i].rsc.id.family == PHO_RSC_DIR) {
             rc = _normalize_path(med[i].rsc.id.name);
             if (rc)
                 return rc;
+        }
+
+        /* The target of the caller, if any, is the first current write
+         * medium of this rebuild operation.
+         */
+        if (target != NULL) {
+            pho_id_copy(&write_med, target);
+            has_write_med = true;
         }
 
         rc = dss_filter_build(&filter,
@@ -2819,12 +2832,21 @@ int phobos_admin_media_rebuild(struct admin_handle *adm, struct media_info *med,
                                                             extents_to_rebuild,
                                                             j);
 
-                rc = rebuild_copy(rebuild_extent);
+                rc = rebuild_extent_on_current_medium(rebuild_extent,
+                                                      &write_med,
+                                                      &has_write_med,
+                                                      allow_fallback);
                 if (rc) {
-                    pho_error(rc, "Failed to rebuild an extents");
-                    rebuild_scheduler_free(sched);
-                    dss_res_free(layouts, n_layout);
-                    return rc;
+                    /* The failure only skips this extent: the other
+                     * extents are still rebuilt, and the first error is
+                     * returned at the end of the operation.
+                     */
+                    pho_error(rc, "Failed to rebuild an extent of object "
+                              "'%s' on "FMT_PHO_ID,
+                              rebuild_extent->layout->oid,
+                              PHO_ID(med[i].rsc.id));
+                    if (!first_rc)
+                        first_rc = rc;
                 }
             }
         }
@@ -2832,6 +2854,9 @@ int phobos_admin_media_rebuild(struct admin_handle *adm, struct media_info *med,
         rebuild_scheduler_free(sched);
         dss_res_free(layouts, n_layout);
     }
+
+    if (first_rc)
+        return first_rc;
 
     return skipped ? -ENODATA : rc;
 }

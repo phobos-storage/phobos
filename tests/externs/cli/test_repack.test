@@ -46,6 +46,7 @@ function cleanup
     rm -f /tmp/oid-used*
     rm -f /tmp/oid-raid*
     rm -f /tmp/oid-spc-cap
+    rm -f /tmp/oid-partial*
 }
 
 function obj_setup
@@ -407,6 +408,99 @@ function test_used_medium_raid1_repack
     fi
 }
 
+function test_partial_repack
+{
+    local bad_uuid
+    local bad_addr
+    local nb
+    local state
+
+    $phobos put -T tag_origin /etc/hosts oid-partial-1
+    $phobos put -T tag_origin /etc/hosts oid-partial-2
+    $phobos put -T tag_origin /etc/hosts oid-partial-3
+
+    # Make the extent of the middle object unreadable, like an extent
+    # lost on a damaged tape: its address in the DSS points nowhere
+    bad_uuid=$($phobos extent list --degroup -o ext_uuid oid-partial-2)
+    bad_uuid=${bad_uuid//[\[\]\']}
+    bad_addr=$($PSQL -qAt -c "SELECT address FROM extent
+                              WHERE extent_uuid='${bad_uuid}';")
+    $PSQL -qc "UPDATE extent SET address='nowhere'
+               WHERE extent_uuid='${bad_uuid}';"
+
+    repack_output=$($valg_phobos tape repack -T "" $medium_origin 2>&1) &&
+        error "repack should have failed"
+    echo "$repack_output" | grep -q "1 of 3 extent(s) could not be copied" ||
+        error "the error should count the extents that could not be copied"
+    echo "$repack_output" | grep -q "$bad_uuid" ||
+        error "the error should name the extent that could not be copied"
+
+    # The incomplete repack leaves the source medium locked and unformatted
+    state=$($phobos tape list -o adm_status $medium_origin)
+    if [ "$state" != "locked" ]; then
+        error "partial repack should leave the source medium locked"
+    fi
+    state=$($phobos tape list -o fs.status $medium_origin)
+    if [ "$state" != "used" ]; then
+        error "partial repack should not format the source medium"
+    fi
+
+    # The readable extents were copied to the target medium and migrated:
+    # the old extents are orphaned on the source medium
+    nb=$($phobos extent list --degroup --name $medium_target | wc -l)
+    if (( nb != 2 )); then
+        error "repack should have copied the readable extents to the target"
+    fi
+    nb=$($phobos tape list -o stats.nb_extent $medium_target)
+    if (( nb != 2 )); then
+        error "the target medium stats should count the copied extents"
+    fi
+    nb=$($phobos extent list --state orphan --name $medium_origin | wc -l)
+    if (( nb != 2 )); then
+        error "the copied extents should be orphaned on the source medium"
+    fi
+
+    # The unreadable extent was not migrated: it stays on the source
+    # medium, still referenced by the layout of its object
+    nb=$($PSQL -qAt -c "SELECT COUNT(*) FROM extent
+                        WHERE medium_id='${medium_origin}' AND state='sync';")
+    if (( nb != 1 )); then
+        error "the unreadable extent should stay on the source medium"
+    fi
+
+    # Restore the address of the unreadable extent: the retry copies only
+    # what is left on the source medium
+    $PSQL -qc "UPDATE extent SET address='${bad_addr}'
+               WHERE extent_uuid='${bad_uuid}';"
+    $phobos tape unlock $medium_origin
+
+    $valg_phobos tape repack -T "" $medium_origin ||
+        error "repack retry should have succeed"
+
+    nb=$($phobos extent list --degroup --name $medium_target | wc -l)
+    if (( nb != 3 )); then
+        error "repack retry should have copied only the remaining extent"
+    fi
+
+    # No data was lost: every object is readable from the target medium
+    for oid in oid-partial-1 oid-partial-2 oid-partial-3; do
+        $phobos get $oid /tmp/$oid ||
+            error "get $oid should have succeed"
+        diff /etc/hosts /tmp/$oid ||
+            error "file $oid is not correctly retrieved"
+    done
+
+    state=$($phobos tape list -o fs.status $medium_origin)
+    if [ "$state" != "empty" ]; then
+        error "repack retry should format source medium"
+    fi
+
+    state=$($phobos tape list -o adm_status $medium_origin)
+    if [ "$state" != "unlocked" ]; then
+        error "repack retry should unlock source medium on success"
+    fi
+}
+
 function test_target_repack_setup
 {
     setup
@@ -553,6 +647,148 @@ EOF
     state=$($phobos tape list -o fs.status $medium_origin)
     if [ "$state" != "empty" ]; then
         error "repack should format source medium"
+    fi
+}
+
+function test_repack_rebuild
+{
+    local bad_uuid
+    local nb
+    local state
+
+    # The extent of the object on the source medium is unreadable, but
+    # the object has a healthy replica on another medium: the repack
+    # rebuilds it from the replica and still formats the source medium.
+    $phobos tape lock $medium_other
+    $phobos put -P repl_count=2 /etc/hosts oid-repack-rebuild
+    $phobos tape unlock $medium_other
+
+    bad_uuid=$($phobos extent list --degroup -n $medium_origin \
+               -o ext_uuid oid-repack-rebuild)
+    bad_uuid=${bad_uuid//[\[\]\']}
+    $PSQL -qc "UPDATE extent SET address='nowhere'
+               WHERE extent_uuid='${bad_uuid}';"
+
+    $valg_phobos tape repack -T "" $medium_origin ||
+        error "repack should have succeeded by rebuilding the unreadable extent"
+
+    $phobos get oid-repack-rebuild /tmp/oid-repack-rebuild ||
+        error "get oid-repack-rebuild should have succeed"
+    diff /etc/hosts /tmp/oid-repack-rebuild ||
+        error "file oid-repack-rebuild is not correctly retrieved"
+
+    # The unreadable extent was rebuilt on the repack target medium, and
+    # the healthy replica was left untouched
+    nb=$($phobos extent list --degroup --name $medium_other | wc -l)
+    if (( nb != 1 )); then
+        error "the unreadable extent should have been rebuilt on the target"
+    fi
+    nb=$($phobos extent list --degroup --name $medium_target | wc -l)
+    if (( nb != 1 )); then
+        error "the healthy replica should have been left untouched"
+    fi
+
+    state=$($phobos tape list -o fs.status $medium_origin)
+    if [ "$state" != "empty" ]; then
+        error "repack should format source medium"
+    fi
+
+    state=$($phobos tape list -o adm_status $medium_origin)
+    if [ "$state" != "unlocked" ]; then
+        error "repack should unlock source medium on success"
+    fi
+}
+
+function test_repack_no_rebuild
+{
+    local bad_uuid
+    local bad_addr
+    local nb
+    local state
+
+    # With --no-rebuild, the same unreadable extent fails the repack:
+    # nothing is rebuilt, the source medium stays locked and unformatted,
+    # and a retry without the option still succeeds.
+    $phobos tape lock $medium_other
+    $phobos put -T tag_origin /etc/hosts oid-repack-readable
+    $phobos put -P repl_count=2 /etc/hosts oid-repack-rebuild
+    $phobos tape unlock $medium_other
+
+    bad_uuid=$($phobos extent list --degroup -n $medium_origin \
+               -o ext_uuid oid-repack-rebuild)
+    bad_uuid=${bad_uuid//[\[\]\']}
+    bad_addr=$($PSQL -qAt -c "SELECT address FROM extent
+                              WHERE extent_uuid='${bad_uuid}';")
+    $PSQL -qc "UPDATE extent SET address='nowhere'
+               WHERE extent_uuid='${bad_uuid}';"
+
+    set +e
+    repack_output=$($valg_phobos tape repack --no-rebuild -T "" \
+                    $medium_origin 2>&1)
+    rc=$?
+    set -e
+    if [ $rc -eq 0 ]; then
+        error "repack without rebuild should have failed"
+    fi
+    echo "$repack_output" | grep -q \
+        "1 of 2 extent(s) could not be copied" ||
+        error "the error should count the extents that could not be copied"
+
+    # The source medium stays locked and unformatted
+    state=$($phobos tape list -o adm_status $medium_origin)
+    if [ "$state" != "locked" ]; then
+        error "failed repack should leave the source medium locked"
+    fi
+    state=$($phobos tape list -o fs.status $medium_origin)
+    if [ "$state" != "used" ]; then
+        error "failed repack should not format the source medium"
+    fi
+
+    # The readable extent was copied to the target medium and nothing was
+    # rebuilt: the target only holds the copied extent
+    nb=$($phobos extent list --degroup --name $medium_other | wc -l)
+    if (( nb != 1 )); then
+        error "only the readable extent should have been copied"
+    fi
+
+    # The unreadable extent stays referenced on the source medium
+    nb=$($PSQL -qAt -c "SELECT COUNT(*) FROM extent
+                        WHERE medium_id='${medium_origin}' AND state='sync';")
+    if (( nb != 1 )); then
+        error "the unreadable extent should stay on the source medium"
+    fi
+
+    # Restore the address of the unreadable extent: the retry copies it
+    # and formats the source medium
+    $PSQL -qc "UPDATE extent SET address='${bad_addr}'
+               WHERE extent_uuid='${bad_uuid}';"
+    $phobos tape unlock $medium_origin
+
+    $valg_phobos tape repack -T "" $medium_origin ||
+        error "repack retry should have succeed"
+
+    nb=$($phobos extent list --degroup --name $medium_other | wc -l)
+    if (( nb != 2 )); then
+        error "repack retry should have copied the remaining extent"
+    fi
+
+    $phobos get oid-repack-readable /tmp/oid-repack-readable ||
+        error "get oid-repack-readable should have succeed"
+    $phobos get oid-repack-rebuild /tmp/oid-repack-rebuild ||
+        error "get oid-repack-rebuild should have succeed"
+    diff /etc/hosts /tmp/oid-repack-readable ||
+        error "file oid-repack-readable is not correctly retrieved"
+    diff /etc/hosts /tmp/oid-repack-rebuild ||
+        error "file oid-repack-rebuild is not correctly retrieved"
+
+    state=$($phobos tape list -o fs.status $medium_origin)
+    if [ "$state" != "empty" ]; then
+        error "repack retry should format source medium"
+    fi
+
+    state=$($phobos tape list -o adm_status $medium_origin)
+    if [ "$state" != "unlocked" ]; then
+        error "repack retry should unlock source medium on success"
     fi
 }
 
@@ -995,8 +1231,11 @@ TESTS=("tape_setup;test_simple_repack tape;tape_cleanup"
        "setup; test_repack_deprecated_version; tape_cleanup"
        "used_medium_repack_setup;test_used_medium_repack;tape_cleanup"
        "used_medium_repack_setup;test_used_medium_raid1_repack;tape_cleanup"
+       "used_medium_repack_setup;test_partial_repack;tape_cleanup"
        "test_target_repack_setup;test_target_repack;tape_cleanup"
        "test_target_repack_setup;test_spc_cap_repack;tape_cleanup"
+       "test_target_repack_setup;test_repack_rebuild;tape_cleanup"
+       "test_target_repack_setup;test_repack_no_rebuild;tape_cleanup"
        "test_raid4_repack_setup;test_raid4_repack;tape_cleanup"
        "tape_setup;test_orphan_repack tape;tape_cleanup"
        "tape_setup;test_no_live_extent_repack tape;tape_cleanup"
