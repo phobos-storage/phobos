@@ -1,3 +1,26 @@
+spec:
+    inputs:
+        run_ci:
+            description: "Whether to run the CI or not"
+            type: boolean
+            default: false
+
+        sync_repo:
+            description: "Whether to run synchronize the Git repositories between Gitlab and Github"
+            type: boolean
+            default: false
+
+        grab_pr:
+            description: >
+                Which PR to grab from Github 'phobos-storage/phobos' repo and
+                create as a merge request on Gitlab.
+                0 means no PR to grab and the job isn't run, any other value is
+                valid.
+            type: number
+            default: 79
+
+---
+
 stages:
     - review
     - lint
@@ -10,27 +33,27 @@ variables:
     CI_CCC_TIMELIMIT: "240"
 
 include:
-    - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-review@~latest
-      rules:
-          - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $RUN_AI_JOBS == "true"
-      inputs:
-          stream_logs: true
+   - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-review@~latest
+     rules:
+         - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $RUN_AI_JOBS == "true"
+     inputs:
+         stream_logs: true
     - local: '/gitlab-ci/lint.yml'
       rules:
           - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - local: '/gitlab-ci/ci.yml'
       rules:
           - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-          - if: $CI_PIPELINE_SOURCE == "web"
-    - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-diagnose-failure@~latest
-      rules:
-          - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $RUN_AI_JOBS == "true"
+          - if: $CI_PIPELINE_SOURCE == "web" && $[[ inputs.run_ci ]] == "true"
+   - component: $CI_SERVER_FQDN/smart-hpc/ai-code-review/ai-diagnose-failure@~latest
+     rules:
+         - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $RUN_AI_JOBS == "true"
 
 Sync to Github:
     stage: sync
     rules:
         - if: $CI_COMMIT_BRANCH == "main"
-        - if: $CI_PIPELINE_SOURCE == "web"
+        - if: $CI_PIPELINE_SOURCE == "web" && $[[ inputs.sync_repo ]] == "true"
     variables:
         CI_CCC_WITH_DOCKER: "false"
         CI_CCC_WITH_VM: "true"
@@ -41,3 +64,18 @@ Sync to Github:
         - git remote add github https://github.com/phobos-storage/phobos || true
         - git remote set-url --push github https://$GITLAB_MIRRORING_USER_TOKEN@github.com/phobos-storage/phobos
         - git push github origin/main:main
+
+Grab PR:
+    stage: sync
+    needs: []
+    rules:
+        - if: $CI_PIPELINE_SOURCE == "web" && "$[[ inputs.grab_pr ]]" != "0"
+          when: manual
+    variables:
+        CI_CCC_WITH_DOCKER: "false"
+        CI_CCC_WITH_VM: "true"
+        http_proxy: $HTTP_PROXY_ADDR
+        https_proxy: $HTTP_PROXY_ADDR
+        GRAB_PR: $[[ inputs.grab_pr ]]
+    script:
+        - ./gitlab-ci/grab-pr.sh
