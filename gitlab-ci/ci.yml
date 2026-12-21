@@ -24,8 +24,7 @@ RHEL-8 Tests:
     extends: [.ci-common]
     parallel:
         matrix:
-            - TEST_SUITE: ["--api", "--cli", "--interns", "--prod", "--python",
-                           "--rpm"]
+            - TEST_SUITE: ["--api", "--cli", "--interns", "--prod", "--python"]
     variables:
         CI_CCC_WITH_DOCKER: "false"
         CI_CCC_WITH_VM: "true"

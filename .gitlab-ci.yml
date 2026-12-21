@@ -2,6 +2,7 @@ stages:
     - review
     - lint
     - ci
+    - rpm
     - sync
 
 variables:
@@ -19,6 +20,10 @@ include:
       rules:
           - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - local: '/gitlab-ci/ci.yml'
+      rules:
+          - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+          - if: $CI_PIPELINE_SOURCE == "web"
+    - local: '/gitlab-ci/rpm.yml'
       rules:
           - if: $CI_PIPELINE_SOURCE == "merge_request_event"
           - if: $CI_PIPELINE_SOURCE == "web"

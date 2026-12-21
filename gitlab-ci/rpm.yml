@@ -1,0 +1,43 @@
+.rpm-common:
+    tags: [storage-dev]
+    image: "gitlab-ocean8.10"
+    timeout: "3 hours"
+    needs:
+        - job: Pylint
+          optional: true
+        - job: Code Check
+          optional: true
+    rules:
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+        - if: $CI_PIPELINE_SOURCE == "web"
+    variables:
+        CI_CCC_WITH_DOCKER: "false"
+        CI_CCC_WITH_VM: "true"
+        QUADSTOR_FILE: "quadstor-vtl-ext-3.0.78.86-rhel.x86_64.rpm"
+    before_script:
+        - ./gitlab-ci/install-dependencies.sh
+    artifacts:
+        paths:
+            - coredumps/
+        expire_in: 1 day
+
+RPM Build:
+    stage: rpm
+    extends: [.rpm-common]
+    script:
+        - ./gitlab-ci/phobos-ci.sh --rpm
+    artifacts:
+        paths:
+            - rpms/RPMS/x86_64/phobos-[1-9]*
+            - rpms/RPMS/x86_64/phobos-devel*
+            - coredumps/
+
+RPM Tests:
+    stage: rpm
+    extends: [.rpm-common]
+    needs:
+        - job: RPM Build
+    variables:
+        WITH_QUADSTORVTL: "true"
+    script:
+        - ./gitlab-ci/phobos-rpm-tests.sh
