@@ -1,0 +1,19 @@
+MOUNT=/mnt/lustre
+
+# Production runs 4 MDTs, one HSM coordinator each; mirror that count
+# (and 4 OSS nodes) on the single machine.
+declare -A SERVERS=(
+    ["mgs"]='([host]=vm0 [backend]=ldiskfs)'
+    ["mdt0"]='([host]=vm0 [backend]=ldiskfs)'
+    ["mdt1"]='([host]=vm0 [backend]=ldiskfs)'
+    ["mdt2"]='([host]=vm0 [backend]=ldiskfs)'
+    ["mdt3"]='([host]=vm0 [backend]=ldiskfs)'
+    ["ost0"]='([host]=vm0 [backend]=ldiskfs)'
+    ["ost1"]='([host]=vm0 [backend]=ldiskfs)'
+    ["ost2"]='([host]=vm0 [backend]=ldiskfs)'
+    ["ost3"]='([host]=vm0 [backend]=ldiskfs)'
+)
+
+COORDINATOOL=vm0
+COPYTOOLS=vm0
+PHOBOS=vm0
