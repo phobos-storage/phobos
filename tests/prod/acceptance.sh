@@ -419,7 +419,7 @@ function test_lock
     fi
 
     local tape_model=lto5
-    if [[ "$(phobos tape list --tags $tape_model)" == "" ]]; then
+    if [[ "$($phobos tape list --tags $tape_model)" == "" ]]; then
         echo "No tape compatible with model ${tape_model} to test lock"
         return 0
     fi
