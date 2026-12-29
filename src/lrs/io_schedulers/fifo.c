@@ -435,10 +435,11 @@ static void drop_device_of_claimed_medium(struct req_container *reqc,
     }
 }
 
-static int find_write_device(struct io_scheduler *io_sched,
-                             struct req_container *reqc,
-                             struct lrs_dev **dev,
-                             size_t index)
+int find_write_device(struct io_scheduler *io_sched,
+                      GPtrArray *devices,
+                      struct req_container *reqc,
+                      struct lrs_dev **dev,
+                      size_t index)
 {
     pho_req_write_t *wreq = reqc->req->walloc;
     struct media_info **medium =
@@ -480,7 +481,7 @@ search_again:
      */
     if (wreq->media[index]->target_med == NULL) {
         /* 1a) is there a mounted filesystem with enough room? */
-        *dev = dev_picker(io_sched->devices,
+        *dev = dev_picker(devices,
                           io_sched->io_sched_hdl->lock_handle->dss,
                           PHO_DEV_OP_ST_MOUNTED, wreq->library,
                           targeted_grouping, dev_select_policy, size, &tags,
@@ -494,7 +495,7 @@ search_again:
             return 0;
 
         /* 1b) is there a loaded media with enough room? */
-        *dev = dev_picker(io_sched->devices,
+        *dev = dev_picker(devices,
                           io_sched->io_sched_hdl->lock_handle->dss,
                           PHO_DEV_OP_ST_LOADED, wreq->library,
                           targeted_grouping, dev_select_policy, size, &tags,
@@ -569,7 +570,7 @@ check_in_use:
         return -EAGAIN;
     }
 
-    *dev = dev_picker(io_sched->devices,
+    *dev = dev_picker(devices,
                       io_sched->io_sched_hdl->lock_handle->dss,
                       PHO_DEV_OP_ST_UNSPEC, wreq->library,
                       targeted_grouping, select_empty_loaded_mount, 0,
@@ -687,7 +688,8 @@ static int generic_get_device_medium_pair(struct io_scheduler *io_sched,
             sreq->medium_index = index;
 
     } else if (pho_request_is_write(reqc->req)) {
-        rc = find_write_device(io_sched, reqc, device, sreq->medium_index);
+        rc = find_write_device(io_sched, io_sched->devices, reqc, device,
+                               sreq->medium_index);
     } else if (pho_request_is_format(reqc->req)) {
         rc = find_format_device(io_sched, reqc, device);
     } else {

@@ -3508,6 +3508,8 @@ static void *lrs_sched_thread(void *sdata)
     struct thread_info *thread = &sched->sched_thread;
     int rc;
 
+    sched->io_sched_hdl.epoch = 0;
+
     while (thread_is_running(thread)) {
         struct timespec wakeup_date;
 
@@ -3547,6 +3549,11 @@ static void *lrs_sched_thread(void *sdata)
         if (rc < 0)
             LOG_GOTO(end_thread, thread->status = rc,
                      "sched thread '%d': fatal error", sched->family);
+
+        if (sched->io_sched_hdl.epoch == SIZE_MAX - 1)
+            sched->io_sched_hdl.epoch = 0;
+        else
+            sched->io_sched_hdl.epoch++;
     }
 
 end_thread:

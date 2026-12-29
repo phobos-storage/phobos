@@ -114,6 +114,39 @@ static void gptr_array_from_list(GPtrArray *array,
         g_ptr_array_add(array, (char *)data + elem_size * i);
 }
 
+static bool is_sched(enum io_request_type type, const char *name)
+{
+    const char *current_sched;
+
+    if (IO_REQ_TYPE != type)
+        return false;
+
+    switch (IO_REQ_TYPE) {
+    case IO_REQ_READ:
+        current_sched = getenv("PHOBOS_IO_SCHED_TAPE_read_algo");
+        break;
+    case IO_REQ_WRITE:
+        current_sched = getenv("PHOBOS_IO_SCHED_TAPE_write_algo");
+        break;
+    case IO_REQ_FORMAT:
+        current_sched = getenv("PHOBOS_IO_SCHED_TAPE_format_algo");
+        break;
+    default:
+        abort();
+    }
+
+    if (!current_sched)
+        abort();
+
+    return !strcmp(current_sched, name);
+}
+
+static void skip_sched(enum io_request_type type, const char *name)
+{
+    if (is_sched(type, name))
+        skip();
+}
+
 static void dev_picker_no_device(void **data)
 {
     GPtrArray *devices = g_ptr_array_new();
@@ -900,6 +933,13 @@ static void create_request(struct req_container *reqc,
         for (i = 0; i < n; i++)
             reqc->req->walloc->media[i]->size = 0;
 
+        params->respc = xcalloc(1, sizeof(*params->respc));
+        params->respc->resp = xcalloc(1, sizeof(*params->respc->resp));
+        params->respc->devices_len = params->n_media;
+        params->respc->devices =
+            xcalloc(params->respc->devices_len,
+                    sizeof(*params->respc->devices));
+
         break;
     } case IO_REQ_READ: {
         struct rwalloc_params *params = &reqc->params.rwalloc;
@@ -917,6 +957,13 @@ static void create_request(struct req_container *reqc,
             reqc->req->ralloc->med_ids[i]->family = PHO_RSC_TAPE;
         }
         rml_init(&reqc->params.rwalloc.media_list, reqc);
+
+        params->respc = xcalloc(1, sizeof(*params->respc));
+        params->respc->resp = xcalloc(1, sizeof(*params->respc->resp));
+        params->respc->devices_len = params->n_media;
+        params->respc->devices =
+            xcalloc(params->respc->devices_len,
+                    sizeof(*params->respc->devices));
         break;
     } case IO_REQ_FORMAT: {
         struct pho_id m;
@@ -978,6 +1025,10 @@ static int io_sched_setup(void **data)
     assert_return_code(rc, -rc);
 
     io_sched->lock_handle = xcalloc(1, sizeof(*io_sched->lock_handle));
+    io_sched->epoch = 0;
+
+    if (is_sched(IO_REQ_WRITE, "grouped_write"))
+        gw_delayed_remove_set(&io_sched->write, false);
 
     return 0;
 }
@@ -1091,16 +1142,24 @@ static void io_sched_one_request(void **data)
     };
     struct media_info media[2];
     struct req_container reqc;
-    struct lrs_dev dev;
+    struct lrs_dev devs[2];
     int rc;
 
     io_sched->global_device_list = devices;
-    create_device(&dev, "test", LTO5_MODEL, NULL);
-    gptr_array_from_list(devices, &dev, 1, sizeof(dev));
+    create_device(&devs[0], "D0", LTO5_MODEL, NULL);
+    create_device(&devs[1], "D1", LTO5_MODEL, NULL);
+    gptr_array_from_list(devices, devs, 2, sizeof(devs[0]));
     wrap_create_medium(&media[0], media_names[0]);
     wrap_create_medium(&media[1], media_names[1]);
     add_media(media, 2);
     create_request(&reqc, media_names, 2, 1, io_sched->lock_handle);
+
+    if (is_sched(IO_REQ_WRITE, "grouped_write")) {
+        will_return(sched_select_medium, &media[0]);
+        will_return(sched_select_medium, 0);
+        will_return(sched_select_medium, &media[1]);
+        will_return(sched_select_medium, 0);
+    }
 
     rc = io_sched_push_request(io_sched, &reqc);
     assert_return_code(rc, -rc);
@@ -1120,8 +1179,12 @@ static void io_sched_one_request(void **data)
     rc = io_sched_remove_request(io_sched, &reqc);
     assert_return_code(rc, -rc);
 
-    rc = io_sched_remove_device(io_sched, &dev);
-    cleanup_device(&dev);
+    rc = io_sched_remove_device(io_sched, &devs[0]);
+    cleanup_device(&devs[0]);
+    assert_return_code(rc, -rc);
+
+    rc = io_sched_remove_device(io_sched, &devs[1]);
+    cleanup_device(&devs[1]);
     assert_return_code(rc, -rc);
 
     remove_media(media, 2);
@@ -1222,6 +1285,15 @@ static void io_sched_one_medium_no_device_available(void **data)
 
     rc = io_sched_peek_request(io_sched, &new_reqc);
     assert_return_code(rc, -rc);
+
+    if (is_sched(IO_REQ_WRITE, "grouped_write")) {
+        /* This scheduler refuses to schedule requests which don't have enough
+         * devices.
+         */
+        assert_null(new_reqc);
+        goto cleanup;
+    }
+
     assert_non_null(new_reqc);
 
     /* device already used */
@@ -1234,6 +1306,7 @@ static void io_sched_one_medium_no_device_available(void **data)
     assert_return_code(rc, -rc);
     assert_false(dev && dev->ld_ongoing_scheduled);
 
+cleanup:
     rc = io_sched_remove_request(io_sched, &reqc);
     assert_return_code(rc, -rc);
 
@@ -1351,6 +1424,8 @@ static void io_sched_4_medium(void **data)
 
     index = 0;
     rc = io_sched_get_device_medium_pair(io_sched, &reqc, &dev, &index);
+    if (IO_REQ_TYPE != IO_REQ_FORMAT)
+        reqc.params.rwalloc.respc->devices[index] = dev;
     free_medium_to_alloc(&reqc, 0);
     assert_return_code(rc, -rc);
     assert_true(index < 4);
@@ -1364,6 +1439,8 @@ static void io_sched_4_medium(void **data)
 
     index = 1;
     rc = io_sched_get_device_medium_pair(io_sched, &reqc, &dev, &index);
+    if (IO_REQ_TYPE != IO_REQ_FORMAT)
+        reqc.params.rwalloc.respc->devices[index] = dev;
     free_medium_to_alloc(&reqc, 1);
     assert_return_code(rc, -rc);
     assert_true(index < 4);
@@ -1377,6 +1454,8 @@ static void io_sched_4_medium(void **data)
 
     index = 2;
     rc = io_sched_get_device_medium_pair(io_sched, &reqc, &dev, &index);
+    if (IO_REQ_TYPE != IO_REQ_FORMAT)
+        reqc.params.rwalloc.respc->devices[index] = dev;
     free_medium_to_alloc(&reqc, 2);
     assert_return_code(rc, -rc);
     assert_true(index < 4);
@@ -1387,6 +1466,8 @@ static void io_sched_4_medium(void **data)
 
     index = 3;
     rc = io_sched_get_device_medium_pair(io_sched, &reqc, &dev, &index);
+    if (IO_REQ_TYPE != IO_REQ_FORMAT)
+        reqc.params.rwalloc.respc->devices[index] = dev;
     free_medium_to_alloc(&reqc, 3);
     assert_return_code(rc, -rc);
     assert_true(index < 4);
@@ -1397,7 +1478,11 @@ static void io_sched_4_medium(void **data)
 
     index = 1;
     rc = io_sched_get_device_medium_pair(io_sched, &reqc, &dev, &index);
-    assert_return_code(rc, -rc);
+    if (is_sched(IO_REQ_WRITE, "grouped_write")) {
+        assert_return_code(-rc, EAGAIN);
+    } else {
+        assert_return_code(rc, -rc);
+    }
     assert_null(dev);
 
 test_end:
@@ -1508,20 +1593,27 @@ static void io_sched_requeue_one_request(void **data)
     };
     struct media_info media[2];
     struct req_container reqc;
-    struct lrs_dev device;
+    struct lrs_dev devs[2];
     struct lrs_dev *dev;
     size_t index;
     int rc;
     int i;
 
     io_sched->global_device_list = devices;
-    create_device(&device, "test", LTO5_MODEL, NULL);
-    gptr_array_from_list(devices, &device, 1, sizeof(device));
+    create_device(&devs[0], "D1", LTO5_MODEL, NULL);
+    create_device(&devs[1], "D2", LTO5_MODEL, NULL);
+    gptr_array_from_list(devices, devs, 2, sizeof(devs[0]));
 
     for (i = 0; i < 2; i++)
         wrap_create_medium(&media[i], media_names[i]);
     add_media(media, 2);
-    mount_medium(&device, &media[0]);
+    mount_medium(&devs[0], &media[0]);
+    /* This avoids a call to sched_select_medium for the grouped_write scheduler
+     * and enforces that the grouped_read scheduler always take the first device
+     * since it is the only one to contain a medium in this case.
+     */
+    if (is_sched(IO_REQ_WRITE, "grouped_write"))
+        mount_medium(&devs[1], &media[1]);
 
     create_request(&reqc, media_names, 2, 1, io_sched->lock_handle);
 
@@ -1539,7 +1631,7 @@ static void io_sched_requeue_one_request(void **data)
     rc = io_sched_get_device_medium_pair(io_sched, &reqc, &dev, &index);
     free_medium_to_alloc(&reqc, 0);
     assert_return_code(rc, -rc);
-    assert_ptr_equal(dev, &device);
+    assert_ptr_equal(dev, &devs[0]);
     assert_true(index < 2);
 
     rc = io_sched_requeue(io_sched, &reqc);
@@ -1556,14 +1648,21 @@ static void io_sched_requeue_one_request(void **data)
     assert_return_code(rc, -rc);
     assert_non_null(new_reqc);
 
+    /* XXX this relies on the fact that the grouped_write scheduler takes
+     * devices in order. This is not garantied by the scheduling API.
+     */
     rc = io_sched_get_device_medium_pair(io_sched, &reqc, &dev, &index);
     free_medium_to_alloc(&reqc, 0);
     assert_return_code(rc, -rc);
-    assert_ptr_equal(dev, &device);
+    assert_ptr_equal(dev, &devs[0]);
     assert_true(index < 2);
 
-    rc = io_sched_remove_device(io_sched, &device);
-    cleanup_device(&device);
+    rc = io_sched_remove_device(io_sched, &devs[0]);
+    cleanup_device(&devs[0]);
+    assert_return_code(rc, -rc);
+
+    rc = io_sched_remove_device(io_sched, &devs[1]);
+    cleanup_device(&devs[1]);
     assert_return_code(rc, -rc);
 
     rc = io_sched_remove_request(io_sched, &reqc);
@@ -1582,7 +1681,7 @@ static void test_io_sched_error(void **data, bool free_device)
     };
     struct req_container *new_reqc;
     struct media_info media[4];
-    struct lrs_dev devices[3];
+    struct lrs_dev devices[4];
     struct req_container reqc;
     GPtrArray *device_array;
     struct lrs_dev *dev;
@@ -1599,6 +1698,14 @@ static void test_io_sched_error(void **data, bool free_device)
     create_device(&devices[0], "D1", LTO5_MODEL, NULL);
     create_device(&devices[1], "D2", LTO5_MODEL, NULL);
     create_device(&devices[2], "D3", LTO5_MODEL, NULL);
+    create_device(&devices[3], "D4", LTO5_MODEL, NULL);
+
+    if (!is_sched(IO_REQ_WRITE, "grouped_write"))
+        /* To make the test simpler, mark this device as already used.
+         * Otherwise, the number of devices should depend on which scheduler
+         * is tested.
+         */
+        devices[3].ld_ongoing_scheduled = true;
 
     for (i = 0; i < 4; i++)
         wrap_create_medium(&media[i], media_names[i]);
@@ -1609,7 +1716,7 @@ static void test_io_sched_error(void **data, bool free_device)
     mount_medium(&devices[0], &media[0]);
     mount_medium(&devices[1], &media[1]);
     mount_medium(&devices[2], &media[2]);
-    gptr_array_from_list(device_array, &devices, 3, sizeof(*devices));
+    gptr_array_from_list(device_array, &devices, 4, sizeof(*devices));
 
     rc = io_sched_push_request(io_sched, &reqc);
     assert_return_code(rc, -rc);
@@ -1698,7 +1805,7 @@ static void test_io_sched_error(void **data, bool free_device)
         assert_null(dev);
     }
 
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < 4; i++) {
         rc = io_sched_remove_device(io_sched, &devices[i]);
         cleanup_device(&devices[i]);
         assert_return_code(rc, -rc);
@@ -1711,12 +1818,14 @@ static void test_io_sched_error(void **data, bool free_device)
 
 static void io_sched_one_error(void **data)
 {
+    skip_sched(IO_REQ_WRITE, "grouped_write");
     test_io_sched_error(data, true);
 }
 
 
 static void io_sched_one_error_no_device_available(void **data)
 {
+    skip_sched(IO_REQ_WRITE, "grouped_write");
     test_io_sched_error(data, false);
 }
 
@@ -1878,15 +1987,19 @@ static void io_sched_medium_in_busy_device(void **data)
     rc = io_sched_dispatch_devices(io_sched, device_array);
     assert_return_code(rc, -rc);
 
-    rc = io_sched_peek_request(io_sched, &new_reqc);
-    assert_return_code(rc, -rc);
-    assert_ptr_equal(&reqc, new_reqc);
-
     /* M1 is selected but it is held by a busy device: it cannot be loaded in
      * the empty D2.
      */
     will_return(sched_select_medium, &M1);
     will_return(sched_select_medium, 0);
+
+    rc = io_sched_peek_request(io_sched, &new_reqc);
+    assert_return_code(rc, -rc);
+    if (is_sched(IO_REQ_WRITE, "grouped_write")) {
+        assert_null(new_reqc);
+        goto cleanup;
+    }
+    assert_ptr_equal(&reqc, new_reqc);
 
     index = 0;
     rc = io_sched_get_device_medium_pair(io_sched, &reqc, &dev, &index);
@@ -1899,6 +2012,7 @@ static void io_sched_medium_in_busy_device(void **data)
     rc = io_sched_get_device_medium_pair(io_sched, &reqc, &dev, &index);
     assert_int_equal(rc, -EAGAIN);
 
+cleanup:
     rc = io_sched_remove_request(io_sched, &reqc);
     assert_return_code(rc, -rc);
 
@@ -1950,6 +2064,9 @@ static void io_sched_skip_device_of_claimed_medium(void **data)
     rc = io_sched_dispatch_devices(io_sched, device_array);
     assert_return_code(rc, -rc);
 
+    will_return(sched_select_medium, &M2);
+    will_return(sched_select_medium, 0);
+
     rc = io_sched_peek_request(io_sched, &new_reqc);
     assert_return_code(rc, -rc);
     assert_ptr_equal(&reqc, new_reqc);
@@ -1964,8 +2081,6 @@ static void io_sched_skip_device_of_claimed_medium(void **data)
      * skip D1 and load M2 in the empty D2
      */
     reqc.params.rwalloc.media[0].alloc_medium = &M1;
-    will_return(sched_select_medium, &M2);
-    will_return(sched_select_medium, 0);
 
     index = 1;
     rc = io_sched_get_device_medium_pair(io_sched, &reqc, &dev, &index);
@@ -2026,6 +2141,9 @@ static void io_sched_skip_loaded_device_of_claimed_medium(void **data)
     rc = io_sched_dispatch_devices(io_sched, device_array);
     assert_return_code(rc, -rc);
 
+    will_return(sched_select_medium, &M2);
+    will_return(sched_select_medium, 0);
+
     rc = io_sched_peek_request(io_sched, &new_reqc);
     assert_return_code(rc, -rc);
     assert_ptr_equal(&reqc, new_reqc);
@@ -2040,8 +2158,6 @@ static void io_sched_skip_loaded_device_of_claimed_medium(void **data)
      * skip D1 and load M2 in the empty D2
      */
     reqc.params.rwalloc.media[0].alloc_medium = &M1;
-    will_return(sched_select_medium, &M2);
-    will_return(sched_select_medium, 0);
 
     index = 1;
     rc = io_sched_get_device_medium_pair(io_sched, &reqc, &dev, &index);
@@ -2079,6 +2195,7 @@ static void io_sched_skip_third_pick_of_claimed_medium(void **data)
     size_t index = 1;
     int rc;
 
+    skip_sched(IO_REQ_WRITE, "grouped_write");
     if (IO_REQ_TYPE != IO_REQ_WRITE)
         skip();
 
@@ -2147,6 +2264,7 @@ static void io_sched_reselect_unusable_medium(void **data)
     size_t index = 0;
     int rc;
 
+    skip_sched(IO_REQ_WRITE, "grouped_write");
     if (IO_REQ_TYPE != IO_REQ_WRITE)
         skip();
 
@@ -2166,6 +2284,9 @@ static void io_sched_reselect_unusable_medium(void **data)
     rc = io_sched_dispatch_devices(io_sched, device_array);
     assert_return_code(rc, -rc);
 
+    will_return(sched_select_medium, &M2);
+    will_return(sched_select_medium, 0);
+
     rc = io_sched_peek_request(io_sched, &new_reqc);
     assert_return_code(rc, -rc);
     assert_ptr_equal(&reqc, new_reqc);
@@ -2176,9 +2297,6 @@ static void io_sched_reselect_unusable_medium(void **data)
     reqc.params.rwalloc.media[0].alloc_medium = lrs_medium_acquire(&M1.rsc.id);
     assert_non_null(reqc.params.rwalloc.media[0].alloc_medium);
     reqc.params.rwalloc.media[0].alloc_medium->fs.status = PHO_FS_STATUS_FULL;
-
-    will_return(sched_select_medium, &M2);
-    will_return(sched_select_medium, 0);
 
     index = 0;
     rc = io_sched_get_device_medium_pair(io_sched, &reqc, &dev, &index);
@@ -3025,30 +3143,47 @@ static void io_sched_exchange_device(void **data)
     cleanup_device(&devices[2]);
 }
 
-static void io_sched_exchange_device_no_prior_repartition(void **data)
+/* Test exchange of a device from \p src with a new device which does not belong to
+ * any scheduler yet. In that scenario, the scheduler should just receive the new
+ * device.
+ */
+static void generic_exchange_device_no_prior_repartition(void **data,
+                                                         enum io_request_type src)
 {
     struct io_sched_handle *io_sched = (struct io_sched_handle *) *data;
     union io_sched_claim_device_args args;
+    struct io_scheduler *scheduler;
     struct lrs_dev devices[2];
     GPtrArray *device_array;
     int rc;
 
     device_array = g_ptr_array_new();
+    switch (src) {
+    case IO_REQ_READ:
+        scheduler = &io_sched->read;
+        break;
+    case IO_REQ_WRITE:
+        scheduler = &io_sched->write;
+        break;
+    case IO_REQ_FORMAT:
+        scheduler = &io_sched->format;
+        break;
+    }
 
     io_sched->global_device_list = device_array;
     create_device(&devices[0], "D1", LTO5_MODEL, NULL);
     create_device(&devices[1], "D2", LTO5_MODEL, NULL);
     gptr_array_from_list(device_array, &devices, 1, sizeof(*devices));
 
-    io_sched->io_stats.nb_reads = 1;
-    io_sched->io_stats.nb_writes = 0;
-    io_sched->io_stats.nb_formats = 0;
+    io_sched->io_stats.nb_reads   = (src == IO_REQ_READ)   ? 1 : 0;
+    io_sched->io_stats.nb_writes  = (src == IO_REQ_WRITE)  ? 1 : 0;
+    io_sched->io_stats.nb_formats = (src == IO_REQ_FORMAT) ? 1 : 0;
 
     rc = io_sched_dispatch_devices(io_sched, device_array);
     assert_return_code(rc, -rc);
-    assert_int_equal(io_sched->read.devices->len, 1);
-    assert_int_equal(io_sched->write.devices->len, 0);
-    assert_int_equal(io_sched->format.devices->len, 0);
+    assert_int_equal(io_sched->read.devices->len,   (src == IO_REQ_READ)   ? 1 : 0);
+    assert_int_equal(io_sched->write.devices->len,  (src == IO_REQ_WRITE)  ? 1 : 0);
+    assert_int_equal(io_sched->format.devices->len, (src == IO_REQ_FORMAT) ? 1 : 0);
 
     g_ptr_array_add(device_array, &devices[1]);
     args.exchange.unused_device = &devices[0];
@@ -3056,24 +3191,31 @@ static void io_sched_exchange_device_no_prior_repartition(void **data)
 
     assert_int_equal(devices[1].ld_io_request_type, 0);
 
-    /* In this scenario, the read scheduler wants to use the new device
+    /* In this scenario, the \p src scheduler wants to use the new device
      * devices[1]. Since the device is free, it will have 2 devices at the end
      * of the exchange. In a real context, the extra device may create imbalance
      * in the fair share algorithm but this imbalance will be corrected on the
      * next call to io_sched_dispatch_devices in the scheduler's loop.
      */
-    rc = io_sched_claim_device(&io_sched->read, IO_SCHED_EXCHANGE, &args);
+    rc = io_sched_claim_device(scheduler, IO_SCHED_EXCHANGE, &args);
     assert_return_code(rc, -rc);
 
-    assert_int_equal(io_sched->read.devices->len, 2);
-    assert_int_equal(io_sched->write.devices->len, 0);
-    assert_int_equal(io_sched->format.devices->len, 0);
+    assert_int_equal(io_sched->read.devices->len,   (src == IO_REQ_READ)   ? 2 : 0);
+    assert_int_equal(io_sched->write.devices->len,  (src == IO_REQ_WRITE)  ? 2 : 0);
+    assert_int_equal(io_sched->format.devices->len, (src == IO_REQ_FORMAT) ? 2 : 0);
 
-    /* the devices have been swaped */
-    assert_int_equal(devices[0].ld_io_request_type, IO_REQ_READ);
-    assert_int_equal(devices[1].ld_io_request_type, IO_REQ_READ);
+    /* the device has been added, the other one still belongs to \p src */
+    assert_int_equal(devices[0].ld_io_request_type, src);
+    assert_int_equal(devices[1].ld_io_request_type, src);
 
     cleanup_devices(io_sched, device_array, true);
+}
+
+static void io_sched_exchange_device_no_prior_repartition(void **data)
+{
+    generic_exchange_device_no_prior_repartition(data, IO_REQ_READ);
+    generic_exchange_device_no_prior_repartition(data, IO_REQ_WRITE);
+    generic_exchange_device_no_prior_repartition(data, IO_REQ_FORMAT);
 }
 
 int main(void)
@@ -3142,7 +3284,7 @@ int main(void)
         cmocka_unit_test(io_sched_push_medium_without_read_access),
         cmocka_unit_test(io_sched_fini_with_pending_request),
     };
-    int error_count;
+    int error_count = 0;
 
     pho_context_init();
     atexit(pho_context_fini);
@@ -3152,7 +3294,7 @@ int main(void)
      * loaded, empty)
      */
 
-    error_count = cmocka_run_group_tests(test_dev_picker, NULL, NULL);
+    error_count += cmocka_run_group_tests(test_dev_picker, NULL, NULL);
 
     error_count += cmocka_run_group_tests(test_walloc_request, NULL, NULL);
 
@@ -3176,7 +3318,7 @@ int main(void)
                                           io_sched_setup,
                                           io_sched_teardown);
 
-    check_rc(set_schedulers("grouped_read", "fifo", "fifo", "none"));
+    check_rc(set_schedulers("grouped_read", "grouped_write", "fifo", "none"));
     check_rc(set_fair_share_minmax("LTO5", "0,0,0", "100,100,100"));
     check_rc(set_fair_share_minmax("LTO6", "0,0,0", "100,100,100"));
     check_rc(set_fair_share_minmax("LTO7", "0,0,0", "100,100,100"));
@@ -3184,6 +3326,20 @@ int main(void)
     pho_info("Starting I/O scheduler test for READ requests with "
              "'grouped_read' scheduler");
     error_count += cmocka_run_group_tests(test_io_sched_api,
+                                          io_sched_setup,
+                                          io_sched_teardown);
+
+    pho_info("Starting I/O scheduler test for WRITE requests with "
+             "'grouped_write' scheduler");
+    IO_REQ_TYPE = IO_REQ_WRITE;
+    error_count += cmocka_run_group_tests(test_io_sched_api,
+                                          io_sched_setup,
+                                          io_sched_teardown);
+
+    pho_info("Starting I/O scheduler tests specific to 'grouped_read'");
+    check_rc(set_schedulers("grouped_read", "fifo", "fifo", "fair_share"));
+    IO_REQ_TYPE = IO_REQ_READ;
+    error_count += cmocka_run_group_tests(test_grouped_read_only,
                                           io_sched_setup,
                                           io_sched_teardown);
 
@@ -3205,9 +3361,8 @@ int main(void)
                                           io_sched_setup,
                                           io_sched_teardown);
 
-    pho_info("Starting I/O scheduler tests specific to 'grouped_read'");
-    check_rc(set_schedulers("grouped_read", "fifo", "fifo", "fair_share"));
-    error_count += cmocka_run_group_tests(test_grouped_read_only,
+    check_rc(set_schedulers("grouped_read", "grouped_write", "fifo", "fair_share"));
+    error_count += cmocka_run_group_tests(test_device_exchange,
                                           io_sched_setup,
                                           io_sched_teardown);
 

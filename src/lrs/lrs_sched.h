@@ -526,4 +526,18 @@ int fetch_and_check_medium_info(struct lock_handle *lock_handle,
                                 size_t index,
                                 struct media_info **target_medium);
 
+int find_write_device(struct io_scheduler *io_sched,
+                      GPtrArray *devices,
+                      struct req_container *reqc,
+                      struct lrs_dev **dev,
+                      size_t index);
+
+bool medium_is_write_compatible(struct media_info *medium,
+                                const char *grouping,
+                                const struct string_array *required_tags,
+                                const pho_req_write_t *wreq,
+                                bool empty_medium);
+
+void gw_delayed_remove_set(struct io_scheduler *io_sched, bool value);
+
 #endif
